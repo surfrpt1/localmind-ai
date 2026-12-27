@@ -1,0 +1,59 @@
+name: iOS Unsigned IPA Build (Sideload)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/project.yml'
+      - '.github/workflows/ios-ipa-build.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps
+      - name: Bundle React Native JS for iOS
+        run: |
+          npx react-native bundle \
+            --platform ios \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output ios/main.jsbundle \
+            --assets-dest ios
+      - name: Generate Xcode project and install CocoaPods
+        run: |
+          cd ios
+          xcodegen generate
+          pod install --repo-update
+      - name: Build unsigned Release iphoneos app
+        run: |
+          xcodebuild \
+            -workspace ios/LocalMindAI.xcworkspace \
+            -scheme LocalMindAI \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA for sideloading
+        run: |
+          mkdir -p dist/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/LocalMindAI.app dist/Payload/
+          cd dist
+          zip -qry LocalMindAI-unsigned.ipa Payload
+          ls -lh LocalMindAI-unsigned.ipa
+      - name: Upload LocalMindAI-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalMindAI-unsigned-ipa
+          path: dist/LocalMindAI-unsigned.ipa
