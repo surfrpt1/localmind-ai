@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Native build outputs
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+!android/app/debug.keystore
+
+ios/Pods/
+ios/build/
+ios/*.xcworkspace/xcuserdata/
+ios/*.xcodeproj/xcuserdata/
+*.ipa
+*.dSYM.zip
+
+# Local GGUF models (never commit weights)
+*.gguf
+*.bin
+
+# Tooling & OS
+.DS_Store
+Thumbs.db
+coverage/
+.env
+.env.local
