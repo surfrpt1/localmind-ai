@@ -38,6 +38,10 @@ function classifyStabilityRisk(
 
 function pickOptimalThreads(device: DeviceProfile, tier: OptimizationTier): number {
   const cores = device.cpuCoreCount;
+  if (cores === null || cores <= 0) {
+    // Conservative fallback when OS does not expose logical core count
+    return tier === 'SAFE' ? 2 : tier === 'BALANCED' ? 4 : 6;
+  }
   if (tier === 'SAFE') {
     return Math.max(2, Math.min(4, Math.floor(cores * 0.5)));
   }
@@ -88,6 +92,7 @@ export class ModelOptimizer {
         deviceProfileId: device.profileId,
         generatedAt,
         compatible: false,
+        canAutoLoad: false,
         incompatibilityReason:
           meta.compatibilityNotes[0] ??
           `Architecture "${meta.architecture}" is not supported by the current llama.rn runtime.`,
@@ -131,14 +136,24 @@ export class ModelOptimizer {
       };
     }
 
+    const recommendedProfile = recommendedTier === 'SAFE' ? safe : balanced;
+    const canAutoLoad =
+      compatible &&
+      recommendedProfile.memoryEstimate.fitsWithinRuntimeCeiling &&
+      recommendedProfile.stabilityRisk !== 'UNSAFE';
+
+    const footprintGiB = (safe.memoryEstimate.totalModelFootprintBytes / 1024 ** 3).toFixed(2);
+    const ceilingGiB = (device.runtimeMemoryLimitBytes / 1024 ** 3).toFixed(2);
+
     return {
       modelId: model.id,
       deviceProfileId: device.profileId,
       generatedAt,
       compatible,
+      canAutoLoad,
       incompatibilityReason: compatible
         ? undefined
-        : 'Insufficient runtime RAM for this model size and quantization on this device.',
+        : `Model requires ~${footprintGiB} GiB (theoretical) in SAFE mode, exceeding this device's ~${ceilingGiB} GiB safe runtime ceiling.`,
       recommendedTier,
       profiles: {
         SAFE: safe,

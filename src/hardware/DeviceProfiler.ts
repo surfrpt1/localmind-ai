@@ -15,11 +15,13 @@ export interface RawHardwareFacts {
   manufacturer: string;
   deviceModel: string;
   deviceId: string;
-  chipset: string;
+  chipset: string | null;
   cpuArchitecture: string;
-  cpuCoreCount: number;
+  /** Detected logical CPU core count, or null if platform API does not expose it */
+  cpuCoreCount: number | null;
+  /** Only capabilities explicitly detected from OS/runtime, never fabricated */
   cpuCapabilities: string[];
-  gpuName: string;
+  gpuName: string | null;
   totalRamBytes: number;
   usedRamBytes: number | null;
   availableStorageBytes: number;
@@ -48,8 +50,9 @@ function computeMemoryPressure(
 
 /**
  * Dynamic Hardware Profiling Engine.
- * Collects live OS/hardware telemetry + llama.rn runtime backend probes
- * to construct a DeviceProfile without hardcoded vendor recommendations.
+ * Strictly separates detected hardware facts, runtime-verified acceleration
+ * (confirmed via llama.rn getBackendDevicesInfo), theoretical capability rules,
+ * and experimental backends. Never advertises a backend as verified without runtime evidence.
  */
 export class DeviceProfiler {
   constructor(
@@ -63,7 +66,13 @@ export class DeviceProfiler {
       this.provider.queryRuntimeBackends(),
     ]);
 
-    const fingerprint = `${facts.manufacturer} ${facts.deviceModel} ${facts.deviceId} ${facts.chipset} ${facts.gpuName}`;
+    const fingerprint = [
+      facts.manufacturer,
+      facts.deviceModel,
+      facts.deviceId,
+      facts.chipset ?? '',
+      facts.gpuName ?? '',
+    ].join(' ');
     const rule = this.capabilityDb.matchRule(facts.platform, fingerprint);
 
     const availableRamBytes =
@@ -79,18 +88,18 @@ export class DeviceProfiler {
     const recommendedBackend = this.selectRecommendedBackend(facts.platform, backends);
 
     return {
-      profileId: `${facts.platform}:${facts.deviceId}:${Math.round(facts.totalRamBytes / (1024 ** 3))}gb`,
+      profileId: `${facts.platform}:${facts.deviceId}:${Math.round(facts.totalRamBytes / 1024 ** 3)}gb`,
       collectedAt: new Date().toISOString(),
       platform: facts.platform,
       osVersion: facts.osVersion,
       manufacturer: facts.manufacturer,
       deviceModel: facts.deviceModel,
       deviceId: facts.deviceId,
-      chipset: facts.chipset || rule.chipsetClass,
+      chipset: facts.chipset ?? `Undetected (${rule.chipsetClass})`,
       cpuArchitecture: facts.cpuArchitecture,
-      cpuCoreCount: Math.max(1, facts.cpuCoreCount),
-      cpuCapabilities: facts.cpuCapabilities,
-      gpuName: facts.gpuName,
+      cpuCoreCount: facts.cpuCoreCount !== null && facts.cpuCoreCount > 0 ? facts.cpuCoreCount : null,
+      cpuCapabilities: [...facts.cpuCapabilities],
+      gpuName: facts.gpuName ?? 'Undetected GPU',
       totalRamBytes: facts.totalRamBytes,
       availableRamBytes,
       runtimeMemoryLimitBytes,
@@ -111,8 +120,8 @@ export class DeviceProfiler {
     runtimeDevices: RuntimeBackendDevice[],
     ruleAllowsOpenCL: boolean,
   ): BackendCapability[] {
-    const isArm64 = facts.cpuArchitecture.toLowerCase().includes('arm64') ||
-      facts.cpuArchitecture.toLowerCase().includes('aarch64');
+    const archLower = facts.cpuArchitecture.toLowerCase();
+    const isArm64 = archLower.includes('arm64') || archLower.includes('aarch64');
 
     const findRuntime = (match: (d: RuntimeBackendDevice) => boolean) =>
       runtimeDevices.find(match);
@@ -129,54 +138,104 @@ export class DeviceProfiler {
     const list: BackendCapability[] = [];
 
     if (facts.platform === 'ios') {
-      list.push({
-        id: 'metal',
-        displayName: 'Apple Metal GPU',
-        available: Boolean(metalDev) || !facts.deviceModel.toLowerCase().includes('simulator'),
-        verifiedByRuntime: Boolean(metalDev),
-        experimental: false,
-        deviceName: metalDev?.deviceName ?? facts.gpuName,
-        maxMemoryBytes: metalDev?.maxMemoryBytes,
-        reasonUnavailable: facts.deviceModel.toLowerCase().includes('simulator')
-          ? 'iOS Simulator runs on CPU fallback; Metal requires physical Apple Silicon hardware.'
-          : undefined,
-      });
+      const isSimulator = facts.deviceModel.toLowerCase().includes('simulator');
+      if (metalDev && !isSimulator) {
+        list.push({
+          id: 'metal',
+          displayName: 'Apple Metal GPU',
+          available: true,
+          verifiedByRuntime: true,
+          verificationStatus: 'runtime_verified',
+          experimental: false,
+          deviceName: metalDev.deviceName,
+          maxMemoryBytes: metalDev.maxMemoryBytes,
+        });
+      } else if (!isSimulator) {
+        // Hardware is physical iOS/iPadOS, but runtime did not return a Metal device yet
+        list.push({
+          id: 'metal',
+          displayName: 'Apple Metal GPU',
+          available: false,
+          verifiedByRuntime: false,
+          verificationStatus: 'theoretical_only',
+          experimental: false,
+          deviceName: facts.gpuName ?? undefined,
+          reasonUnavailable:
+            'Metal was not reported by llama.rn runtime probe; falling back to CPU until runtime verifies Metal.',
+        });
+      } else {
+        list.push({
+          id: 'metal',
+          displayName: 'Apple Metal GPU',
+          available: false,
+          verifiedByRuntime: false,
+          verificationStatus: 'unavailable',
+          experimental: false,
+          reasonUnavailable: 'iOS Simulator does not expose Metal acceleration for llama.rn; CPU fallback active.',
+        });
+      }
     } else {
-      const openClAvailable = Boolean(openclDev) && ruleAllowsOpenCL;
-      list.push({
-        id: 'opencl',
-        displayName: 'Android OpenCL GPU (Adreno 700+)',
-        available: openClAvailable,
-        verifiedByRuntime: Boolean(openclDev),
-        experimental: false,
-        deviceName: openclDev?.deviceName,
-        maxMemoryBytes: openclDev?.maxMemoryBytes,
-        reasonUnavailable: openClAvailable
-          ? undefined
-          : 'OpenCL GPU backend was not reported by llama.rn on this device; CPU fallback will be used.',
-      });
+      // Android: NEVER claim GPU acceleration without runtime verification
+      const openClVerified = Boolean(openclDev);
+      if (openClVerified && ruleAllowsOpenCL) {
+        list.push({
+          id: 'opencl',
+          displayName: 'Android OpenCL GPU',
+          available: true,
+          verifiedByRuntime: true,
+          verificationStatus: 'runtime_verified',
+          experimental: false,
+          deviceName: openclDev!.deviceName,
+          maxMemoryBytes: openclDev!.maxMemoryBytes,
+        });
+      } else if (openClVerified && !ruleAllowsOpenCL) {
+        list.push({
+          id: 'opencl',
+          displayName: 'Android OpenCL GPU',
+          available: false,
+          verifiedByRuntime: true,
+          verificationStatus: 'experimental_unverified',
+          experimental: true,
+          deviceName: openclDev!.deviceName,
+          reasonUnavailable:
+            'OpenCL device detected on non-Adreno 700+ GPU; not auto-selected due to driver stability variance.',
+        });
+      } else {
+        list.push({
+          id: 'opencl',
+          displayName: 'Android OpenCL GPU',
+          available: false,
+          verifiedByRuntime: false,
+          verificationStatus: ruleAllowsOpenCL ? 'theoretical_only' : 'unavailable',
+          experimental: false,
+          reasonUnavailable:
+            'OpenCL backend was not verified by llama.rn on this device; ARM64 CPU baseline will be used.',
+        });
+      }
 
       list.push({
         id: 'hexagon_experimental',
         displayName: 'Qualcomm Hexagon NPU (Experimental)',
         available: Boolean(htpDev),
         verifiedByRuntime: Boolean(htpDev),
+        verificationStatus: htpDev ? 'experimental_unverified' : 'unavailable',
         experimental: true,
         deviceName: htpDev?.deviceName,
         maxMemoryBytes: htpDev?.maxMemoryBytes,
         reasonUnavailable: htpDev
-          ? undefined
+          ? 'Experimental opt-in backend; never auto-selected.'
           : 'No Hexagon HTP runtime device detected by llama.rn.',
       });
     }
 
     list.push({
       id: isArm64 ? 'cpu_arm64_neon' : 'cpu_generic',
-      displayName: isArm64 ? 'ARM64 CPU (NEON / dotprod / i8mm)' : 'Generic CPU',
+      displayName: isArm64 ? 'ARM64 CPU (NEON baseline)' : 'Generic CPU',
       available: true,
       verifiedByRuntime: true,
+      verificationStatus: 'runtime_verified',
       experimental: false,
-      deviceName: facts.chipset || facts.cpuArchitecture,
+      deviceName: facts.chipset ?? facts.cpuArchitecture,
     });
 
     return list;
@@ -187,11 +246,18 @@ export class DeviceProfiler {
     backends: BackendCapability[],
   ): InferenceBackendId {
     if (platform === 'ios') {
-      const metal = backends.find((b) => b.id === 'metal' && b.available);
+      const metal = backends.find(
+        (b) => b.id === 'metal' && b.available && b.verifiedByRuntime,
+      );
       if (metal) return 'metal';
     } else {
-      // Never auto-select experimental Hexagon NPU; prefer verified OpenCL or ARM64 CPU
-      const opencl = backends.find((b) => b.id === 'opencl' && b.available && b.verifiedByRuntime);
+      const opencl = backends.find(
+        (b) =>
+          b.id === 'opencl' &&
+          b.available &&
+          b.verifiedByRuntime &&
+          !b.experimental,
+      );
       if (opencl) return 'opencl';
     }
     const armCpu = backends.find((b) => b.id === 'cpu_arm64_neon' && b.available);

@@ -1,37 +1,33 @@
-# LocalMind AI — Honest Development & Verification Report
+# LocalMind AI — Honest Development & Verification Report (Milestone 7)
 
 Generated: 2026-12-27
 
-## Completed
+## Completed (Code & Integration)
 
-- **Milestone 1 — Foundation**: Git repository initialized (`localmind-ai`), React Native `0.89.1` New Architecture configuration, pinned `llama.rn@0.13.1`, Android Gradle/Kotlin/ProGuard/Manifest project, iOS Podfile/Info.plist/Entitlements/Swift AppDelegate, Windows PowerShell APK build scripts, and 3 GitHub Actions workflows (`ci.yml`, `android-release.yml`, `ios-validate.yml`).
-- **Milestone 2 — Inference Architecture**: Real binary GGUF v2/v3 header & metadata parser (`GgufParser.ts`), backend-agnostic `IInferenceEngine` contract, and production `LlamaRnEngine` adapter matched directly against `llama.rn@0.13.1` TypeScript declarations (streaming, cancellation, KV cache clearing, native `bench()`, OOM error classification and cleanup).
-- **Milestone 3 — Model Library**: Quantization catalog (`Q2_K`..`Q8_0`), Hugging Face Hub API v2 client (GGUF search, per-quantization file listing, gated Bearer token auth), resumable HTTP `Range` `DownloadManager` with SHA-256 verification, `ModelLibrary`, and OS Keychain/Keystore `SecureTokenStore`.
-- **Milestone 4 — Hardware Intelligence**: Dynamic `DeviceProfiler`, updatable `DeviceCapabilityDb`, GQA-aware `MemoryEstimator` (strictly tagged `theoretical`), and `ModelOptimizer` generating `SAFE` / `BALANCED` / `PERFORMANCE` profiles with adaptive context suggestions and pre-load safety checks.
-- **Milestone 5 — Complete Application**: Repeatable `BenchmarkRunner` with standardized evaluation prompts and quantization comparison, offline-first `LocalDatabase` with JSON backup export/import, modular extensibility contracts (`ExtensionContracts.ts`), Zustand `useAppStore`, and responsive Phone/Tablet 5-tab UI (`Home`, `Chat`, `Models`, `Performance`, `Settings`).
-- **Milestone 6 — Documentation & Packaging**: `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/ARCHITECTURE.md`, `docs/BACKEND_MATRIX.md`, `docs/WINDOWS_DEVELOPMENT.md`, `docs/IOS_BUILD_AND_SIGNING.md`, and milestone-by-milestone git history.
+- **Milestones 1–6**: Full React Native `0.89.1` New Architecture app, `llama.rn@0.13.1` JSI adapter, binary GGUF v2/v3 parser, Hugging Face Hub v2 client, dynamic hardware profiling, balanced optimizer, benchmarking, 5-tab Phone/Tablet UI, and CI/CD workflows.
+- **Milestone 7 — Production Integration & Device Readiness**:
+  - **SQLite Persistence (`src/storage/OpSqlitePersistence.ts`)**: Production `@op-engineering/op-sqlite` adapter with versioned schema migrations (`v1` normalized relational + KV tables, `v2` `download_tasks` table), replacing default in-memory persistence in `useAppStore.ts`.
+  - **Native GGUF Import & Resumable Downloads (`src/models/NativeModelTransfer.ts`, `src/screens/ModelsScreen.tsx`)**: Wired `@react-native-documents/picker` (`pick` + `keepLocalCopy` into `documentDirectory`), `react-native-fs` header reader & download transport (`downloadFile`, `stopDownload`, HTTP `Range`, `RNFS.hash(..., 'sha256')`), plus UI buttons for local import, HF quantization download, pause, resume, and cancel.
+  - **Strict Hardware Profiling (`src/hardware/DeviceProfiler.ts`, `src/App.tsx`)**: Removed hardcoded `cpuCoreCount: 8` and fabricated `cpuCapabilities`; added explicit `verificationStatus` (`runtime_verified`, `theoretical_only`, `experimental_unverified`, `unavailable`). Metal and OpenCL are never marked verified without runtime probe confirmation.
+  - **Memory Optimization Audit (`src/optimization/MemoryEstimator.ts`, `src/optimization/ModelOptimizer.ts`)**: Exact GGML block-quantized KV cache byte math (`q4_0`, `q4_1`, `q5_0`, `q5_1`, `q8_0`, `f16`, `f32`) validated for both MHA and GQA, added iOS Jetsam (384 MiB) and Android LMK (320 MiB) burst margins, and enforced `canAutoLoad` pre-load safety guards with transparent footprint vs. ceiling explanations.
 
-## Tested (Verified in Sandbox)
+## Automated Test Results (Verified in Sandbox)
 
 - `npx tsc --noEmit`: **PASS** (0 errors under `strict: true`).
-- `npx jest --verbose`: **PASS** — 7 test suites, 19/19 unit & integration tests passing:
-  - `ggufParser.test.ts` (real binary GGUF v3 parsing, invalid magic rejection, unsupported architecture detection, filename quant inference)
-  - `inferenceEngine.test.ts` (`LlamaRnEngine` load/stream/cancel/bench/unload & OOM recovery)
-  - `modelLibrary.test.ts` (HF search & quant listing, Bearer auth, download SHA-256 verification, local GGUF import/delete)
-  - `deviceProfiler.test.ts` (iPad Air 5 M1 8GB Metal, generic ARM64 Android CPU fallback, Adreno 750 OpenCL + experimental Hexagon)
-  - `modelOptimizer.test.ts` (exact GQA KV cache math, SAFE/BALANCED/PERFORMANCE generation, oversized model warning without silent downgrade, custom config validator)
-  - `benchmarkRunner.test.ts` (repeatable benchmark metrics, standardized quality prompts, quantization comparison)
-  - `localDatabase.test.ts` (CRUD, privacy `telemetryEnabled: false` invariant, backup export/import, message truncation)
+- `npx jest --verbose`: **PASS** — **9/9 test suites, 25/25 tests passing**:
+  - `sqlitePersistence.test.ts`: versioned migrations & restart survival for conversations, messages, models, and settings.
+  - `milestone7Integration.test.ts`: strict unverified-Metal guard, exact MHA/GQA KV block math, native document picker GGUF import, interrupted HTTP Range resume + SHA-256 verification, and full end-to-end profile → import → optimize → load → stream → save → unload → restart restore flow.
+  - Plus all 7 prior test suites (`ggufParser`, `inferenceEngine`, `modelLibrary`, `deviceProfiler`, `modelOptimizer`, `benchmarkRunner`, `localDatabase`).
 
-## Blocked (Environment Constraints)
+## Build & CI Status
 
-1. **GitHub Repository Creation & Push**: No GitHub CLI (`gh`) or git remote credentials exist in this isolated sandbox environment. The complete local git repository with 6 milestone commits is packaged for immediate push (`git remote add origin ... && git push -u origin main`).
-2. **Android APK Compilation**: Android SDK / NDK (`android-36`, NDK `27.1.12297006`) is not installed in this Linux container, so `./gradlew assembleDebug` / `assembleRelease` could not be executed here. Use `scripts/build-android-debug.ps1` on Windows or trigger `.github/workflows/android-release.yml` on GitHub Actions.
-3. **iOS / iPadOS Xcode Build Validation**: Requires a macOS host with Xcode and CocoaPods (and an `.xcodeproj` generated via `react-native init` / Xcode workspace). Trigger `.github/workflows/ios-validate.yml` on GitHub's `macos-15` runner once pushed.
-4. **Physical-Device GGUF Inference & On-Device Benchmarks**: No physical iPad Air 5 (M1, 8 GB) or ARM64 Android device is attached to the sandbox. Therefore, no on-device tok/s or measured RSS benchmarks are claimed.
+- **GitHub CI (`CI — Typecheck & Tests`)**: Verified **PASS** on `surfrpt1/localmind-ai` (Ubuntu, Node 22.13).
+- **Android Debug APK**: Blocked locally in this Linux sandbox (Android SDK 36 / NDK `27.1.12297006` not installed); automated via `.github/workflows/android-release.yml` (`workflow_dispatch` → `debug`) and Windows `scripts/build-android-debug.ps1`.
+- **iOS Unsigned IPA & Simulator Validation**: Automated via `.github/workflows/ios-ipa-build.yml` (`macos-15` + XcodeGen) and `.github/workflows/ios-validate.yml`.
 
-## Not Yet Tested
+## Remaining Physical-Device Validation Requirements (Not Yet Tested)
 
-- End-to-end native JSI execution of a real `.gguf` model on physical iPad Air 5 (Metal) and ARM64 Android (CPU NEON / Adreno OpenCL).
-- Physical-device Jetsam / Android LMK memory-pressure stress testing with 7B–8B Q4_K_M models.
-- Signed Release APK and TestFlight IPA distribution pipelines.
+- Physical iPad Air 5 (Apple M1, 8 GB RAM, iPadOS) Metal inference, live GGUF file picker import, and Jetsam memory-pressure stress tests.
+- Physical ARM64 Android smartphone/tablet CPU NEON and Adreno 700+ OpenCL runtime verification.
+- On-device measured `llama.cpp` prompt-prefill and token-generation benchmarks.
+- Live SQLite persistence across real iOS/Android cold app kills and restarts.

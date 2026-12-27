@@ -31,17 +31,18 @@ export const App: React.FC = () => {
         ]);
 
         const os: 'ios' | 'android' = Platform.OS === 'ios' ? 'ios' : 'android';
+        const detectedArch = abis[0] ?? (os === 'ios' ? 'arm64' : 'unknown');
         return {
           platform: os,
           osVersion: DeviceInfo.getSystemVersion(),
           manufacturer,
           deviceModel: DeviceInfo.getModel(),
           deviceId: DeviceInfo.getDeviceId(),
-          chipset: hardware || DeviceInfo.getDeviceId(),
-          cpuArchitecture: abis[0] ?? 'arm64',
-          cpuCoreCount: 8,
-          cpuCapabilities: ['neon', 'dotprod'],
-          gpuName: os === 'ios' ? 'Apple Silicon GPU' : hardware || 'Mobile GPU',
+          chipset: hardware || null,
+          cpuArchitecture: detectedArch,
+          cpuCoreCount: null, // Only populated when native platform API exposes core count
+          cpuCapabilities: [], // Never fabricated; populated only from verified runtime probes
+          gpuName: null, // Resolved dynamically from llama.rn getBackendDevicesInfo()
           totalRamBytes,
           usedRamBytes,
           availableStorageBytes,

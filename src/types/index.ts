@@ -49,11 +49,18 @@ export type PerformanceCategory =
 
 export type MemoryPressureLevel = 'NORMAL' | 'MODERATE' | 'HIGH' | 'CRITICAL';
 
+export type BackendVerificationStatus =
+  | 'runtime_verified'
+  | 'theoretical_only'
+  | 'experimental_unverified'
+  | 'unavailable';
+
 export interface BackendCapability {
   id: InferenceBackendId;
   displayName: string;
   available: boolean;
   verifiedByRuntime: boolean;
+  verificationStatus?: BackendVerificationStatus;
   experimental: boolean;
   deviceName?: string;
   maxMemoryBytes?: number;
@@ -70,7 +77,7 @@ export interface DeviceProfile {
   deviceId: string;
   chipset: string;
   cpuArchitecture: string;
-  cpuCoreCount: number;
+  cpuCoreCount: number | null;
   cpuCapabilities: string[];
   gpuName: string;
   totalRamBytes: number;
@@ -194,6 +201,7 @@ export interface OptimizationPlan {
   deviceProfileId: string;
   generatedAt: string;
   compatible: boolean;
+  canAutoLoad: boolean;
   incompatibilityReason?: string;
   recommendedTier: OptimizationTier;
   profiles: Record<OptimizationTier, ModelOptimizationProfile>;

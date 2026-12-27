@@ -141,6 +141,43 @@ declare module 'llama.rn' {
   export function setContextLimit(limit: number): Promise<void>;
 }
 
+declare module '@op-engineering/op-sqlite' {
+  export type Scalar = string | number | boolean | null | undefined | ArrayBuffer;
+  export type QueryResult = {
+    insertId?: number;
+    rowsAffected: number;
+    rows: Array<Record<string, unknown>>;
+  };
+  export type DB = {
+    execute(query: string, params?: Scalar[]): Promise<QueryResult>;
+    executeSync(query: string, params?: Scalar[]): QueryResult;
+    close(): void;
+  };
+  export function open(params: { name: string; location?: string }): DB;
+}
+
+declare module '@react-native-documents/picker' {
+  export type DocumentPickerResponse = {
+    uri: string;
+    name: string | null;
+    type: string | null;
+    size: number | null;
+  };
+  export type LocalCopyResponse =
+    | { status: 'success'; sourceUri: string; localUri: string }
+    | { status: 'error'; sourceUri: string; copyError: string };
+  export const types: { allFiles: string };
+  export function pick(options?: {
+    mode?: 'import' | 'open';
+    type?: string | string[];
+    allowMultiSelection?: boolean;
+  }): Promise<DocumentPickerResponse[]>;
+  export function keepLocalCopy(options: {
+    files: Array<{ uri: string; fileName: string }>;
+    destination: 'cachesDirectory' | 'documentDirectory';
+  }): Promise<LocalCopyResponse[]>;
+}
+
 declare module 'react-native' {
   export const Platform: {
     OS: 'ios' | 'android' | 'windows' | 'macos' | 'web';
@@ -200,6 +237,18 @@ declare module 'react-native-fs' {
   export function readFile(path: string, encoding?: 'utf8' | 'base64'): Promise<string>;
   export function hash(path: string, algorithm: 'sha256' | 'md5'): Promise<string>;
   export function copyFile(src: string, dest: string): Promise<void>;
+  export function downloadFile(options: {
+    fromUrl: string;
+    toFile: string;
+    headers?: Record<string, string>;
+    background?: boolean;
+    discretionary?: boolean;
+    progressInterval?: number;
+    progressDivider?: number;
+    begin?: (res: { jobId: number; statusCode: number; contentLength: number }) => void;
+    progress?: (res: { jobId: number; contentLength: number; bytesWritten: number }) => void;
+  }): { jobId: number; promise: Promise<{ jobId: number; statusCode: number; bytesWritten: number }> };
+  export function stopDownload(jobId: number): void;
 }
 
 declare module 'react-native-keychain' {
