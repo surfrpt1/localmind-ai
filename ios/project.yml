@@ -1,0 +1,32 @@
+name: LocalMindAI
+options:
+  bundleIdPrefix: com.localmindai
+  deploymentTarget:
+    iOS: "15.1"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: "NO"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++20"
+targets:
+  LocalMindAI:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.1"
+    sources:
+      - path: LocalMindAI
+        excludes:
+          - "**/*.entitlements"
+      - path: main.jsbundle
+        optional: true
+        buildPhase: resources
+    info:
+      path: LocalMindAI/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.localmindai.app
+        PRODUCT_NAME: LocalMindAI
+        INFOPLIST_FILE: LocalMindAI/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
