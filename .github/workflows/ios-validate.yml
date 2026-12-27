@@ -1,0 +1,29 @@
+name: iOS Build Validation (macOS Runner)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios-simulator-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+      - name: Validate unsigned iOS Simulator build
+        run: |
+          xcodebuild \
+            -workspace ios/LocalMindAI.xcworkspace \
+            -scheme LocalMindAI \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
