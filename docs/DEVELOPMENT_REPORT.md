@@ -31,3 +31,51 @@ Generated: 2026-12-27
 - Physical ARM64 Android smartphone/tablet CPU NEON and Adreno 700+ OpenCL runtime verification.
 - On-device measured `llama.cpp` prompt-prefill and token-generation benchmarks.
 - Live SQLite persistence across real iOS/Android cold app kills and restarts.
+
+---
+
+# Milestone 8 — Stage 8A: Mobile-First UI Redesign
+
+Completed: 2026-12-28
+
+## Stage 8A Completed Features
+
+- **Mobile-First Navigation (`src/navigation/RootNavigator.tsx`)**:
+  - Default entry screen is now **Chat** rather than a desktop-style overview dashboard.
+  - **Phones**: Uncluttered 4-tab bottom navigation (`Chat`, `Models`, `Bench`, `Settings`) with active pill indicators; Device & Hardware Overview (`HomeScreen`) remains one tap away inside the slide-out Conversation Drawer.
+  - **Tablets (iPad Air 5 & larger)**: Compact left navigation rail with all 5 destinations (`Chat`, `Models`, `Device`, `Bench`, `Settings`) across portrait and landscape orientations.
+- **Slide-Out & Docked Conversation History Drawer (`src/components/ConversationDrawer.tsx`)**:
+  - Phones and portrait tablets open a slide-out modal drawer with backdrop dismiss, safe-area handling, `+ New Conversation`, conversation history filtering (when 3+ chats exist), delete actions, loaded-model status card, and Device Overview link.
+  - Landscape tablets dock the sidebar inline with a header collapse/expand toggle.
+- **Redesigned Chat Interface (`src/screens/ChatScreen.tsx`, `src/components/MarkdownRenderer.tsx`, `src/components/markdownParser.ts`)**:
+  - Distinct user vs. assistant chat bubbles with comfortable reading width, live streaming indicator with measured `tok/s`, auto-scroll, `keyboardDismissMode="on-drag"`, and keyboard-avoidance offsets.
+  - Rich Markdown renderer supporting `#`–`###` headings, bullet & numbered lists, blockquotes, **bold**, *italic*, `` `inline code` ``, streaming-safe fenced code blocks, horizontal scroll for wide code lines, and `Copy` / `Copy Code` confirmation feedback.
+  - Working Stop Generation, Edit & Regenerate (user messages), Regenerate (assistant messages), Copy message, dismissible error bar, model loading progress strip, and welcoming Empty Conversation state with starter prompts / Load Model CTA.
+- **Flexible Mobile-First Composer (`src/components/ChatComposer.tsx`)**:
+  - Multiline auto-growing input, clear Send/Update/Stop controls, editing banner with Cancel, and attachment preview/remove scaffolding (`ComposerAttachmentDraft`) ready for Stage 8B.
+  - Attachment `+` tray honestly labels upcoming modalities (`Photo / Camera — Stage 8B`, `Document — Stage 8B`, `Audio / Mic — Stage 8C`, `Video — Stage 8D`) as planned without pretending multimodal processing exists yet.
+- **Upgraded Model Selection & In-Chat Quick Switcher (`src/screens/ModelsScreen.tsx`, `src/components/ModelSwitcherModal.tsx`, `src/models/ModelCapabilities.ts`)**:
+  - Displays installed models with size, quantization, format (`GGUF v3`), honest capabilities (`Text`), theoretical estimated RAM, compatibility badge (`Compatible`, `Tight Headroom`, `Exceeds Safe RAM`), loaded-model status banner, and direct `Unload` and 1-tap `SAFE` / `BALANCED` / `PERF` switching directly from Chat or Models.
+- **Responsive Breakpoints (`src/theme/responsiveMetrics.ts`, `src/theme/useResponsiveLayout.ts`, `src/theme/tokens.ts`)**:
+  - Pure `computeResponsiveMetrics(width, height)` supporting `compact_phone` (<380px), `phone`, `tablet_portrait` (iPad Air 5 portrait), and `tablet_landscape` (iPad Air 5 landscape & larger tablets).
+
+## Files Changed in Stage 8A
+
+- Added: `src/components/ConversationDrawer.tsx`, `src/components/ChatComposer.tsx`, `src/components/ModelSwitcherModal.tsx`, `src/components/markdownParser.ts`, `src/models/ModelCapabilities.ts`, `src/theme/responsiveMetrics.ts`, `__tests__/stage8aUi.test.ts`
+- Modified: `src/navigation/RootNavigator.tsx`, `src/screens/ChatScreen.tsx`, `src/screens/ModelsScreen.tsx`, `src/components/MarkdownRenderer.tsx`, `src/theme/tokens.ts`, `src/theme/useResponsiveLayout.ts`, `src/types/ambient.d.ts`, `docs/DEVELOPMENT_REPORT.md`
+
+## New Dependencies
+
+- **None** (0 new npm or native dependencies added — preserves verified React Native `0.89.1` iOS and Android native build stability).
+
+## Verification Results (Stage 8A)
+
+- `npx tsc --noEmit`: **PASS** (0 errors under `strict: true`).
+- `npx jest --ci`: **PASS** — **10/10 test suites, 29/29 tests passing** (all 9 Milestone 7 suites + 4 new Stage 8A tests covering responsive breakpoints, Markdown block/inline parsing + unclosed streaming fences, and honest model capability/compatibility metadata).
+- **Platform Builds**: Local Linux sandbox has no Xcode or Android SDK; Stage 8A adds zero native code or native dependencies and is ready to push to `surfrpt1/localmind-ai` for GitHub Actions iOS `.ipa` and Android `.apk` builds.
+
+## Known Limitations & Physical-Device Testing Status (Stage 8A)
+
+- **Physical-Device Status**: Milestone 7 + native GGUF import (`loadLlamaModelInfo`) + FP16 KV cache loading were verified by the user on a physical **iPad Air 5 (Apple M1, 8 GB RAM)**; the **Stage 8A UI redesign itself has not yet been visually tested on physical iPadOS or Android hardware**.
+- **Multimodal Attachments**: Intentionally **not active** in Stage 8A (drawer/composer tray explicitly marks Images & Documents as Stage 8B, Audio as Stage 8C, Video as Stage 8D).
+- **Remaining Work**: Stages **8B** (Images + Vision `mmproj` + Local Document/RAG), **8C** (Reasoning Controls + Local ASR/TTS), **8D** (Local Video Frame Understanding), **8E** (Local Image/Audio/Video Generation Research & Engines), and **8F** (Integration, Optimization & Physical Device Testing).
