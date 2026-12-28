@@ -207,6 +207,7 @@ declare module 'react-native' {
   export const SafeAreaView: any;
   export const KeyboardAvoidingView: any;
   export const StatusBar: any;
+  export const Modal: any;
 }
 
 declare module 'react-native-device-info' {
