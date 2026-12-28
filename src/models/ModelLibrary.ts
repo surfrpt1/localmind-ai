@@ -1,10 +1,11 @@
 import { parseGgufHeader } from '../inference/GgufParser';
-import { InstalledModel } from '../types';
+import { GgufMetadata, InstalledModel } from '../types';
 
 export interface ModelFileSystem {
   exists(path: string): Promise<boolean>;
   getFileSize(path: string): Promise<number>;
   readHeaderBytes(path: string, maxBytes: number): Promise<Uint8Array>;
+  readGgufMetadata?(path: string, fileSizeBytes: number, filename: string): Promise<GgufMetadata | null>;
   deleteFile(path: string): Promise<void>;
   getFreeStorageBytes(): Promise<number>;
 }
@@ -55,9 +56,15 @@ export class ModelLibrary {
     }
 
     const fileSizeBytes = await this.fs.getFileSize(params.filePath);
-    const headerBytes = await this.fs.readHeaderBytes(params.filePath, 256 * 1024);
     const filename = params.hfFilename ?? params.filePath.split(/[\\/]/).pop() ?? 'model.gguf';
-    const metadata = parseGgufHeader(headerBytes, fileSizeBytes, filename);
+    let metadata: GgufMetadata | null = null;
+    if (this.fs.readGgufMetadata) {
+      metadata = await this.fs.readGgufMetadata(params.filePath, fileSizeBytes, filename);
+    }
+    if (!metadata) {
+      const headerBytes = await this.fs.readHeaderBytes(params.filePath, 256 * 1024);
+      metadata = parseGgufHeader(headerBytes, fileSizeBytes, filename);
+    }
 
     const installed: InstalledModel = {
       id: params.id,
