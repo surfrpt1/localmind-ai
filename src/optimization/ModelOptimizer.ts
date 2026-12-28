@@ -125,7 +125,7 @@ export class ModelOptimizer {
 
     let adaptiveSuggestion: OptimizationPlan['adaptiveSuggestion'];
     if (!safe.memoryEstimate.fitsWithinRuntimeCeiling) {
-      const smallerCtx = this.findLargestFittingContext(model, device, safe.backend, 'q4_0');
+      const smallerCtx = this.findLargestFittingContext(model, device, safe.backend, 'f16');
       const smallerQuant = suggestSmallerQuantization(model.quantization);
       adaptiveSuggestion = {
         required: true,
@@ -272,11 +272,11 @@ export class ModelOptimizer {
     const targetCtx =
       tier === 'SAFE' ? 2048 : tier === 'BALANCED' ? 4096 : 8192;
     let contextLength = pickContextBelowOrEqual(targetCtx, meta.maxContextLength);
-
+    // Quantized V-cache fails llama_init_from_model on several Metal/mobile architectures; remains available via Settings overrides.
     const kvCacheTypeK: KvCacheType =
-      tier === 'SAFE' ? 'q4_0' : tier === 'BALANCED' ? 'q8_0' : 'f16';
+      'f16';
     const kvCacheTypeV: KvCacheType =
-      tier === 'SAFE' ? 'q4_0' : tier === 'BALANCED' ? 'q8_0' : 'f16';
+      'f16';
 
     const batchSize = tier === 'SAFE' ? 256 : tier === 'BALANCED' ? 512 : 1024;
     const microBatchSize = tier === 'SAFE' ? 128 : tier === 'BALANCED' ? 256 : 512;
@@ -292,9 +292,9 @@ export class ModelOptimizer {
 
     const usesGpu = gpuLayers > 0 && (backend === 'metal' || backend === 'opencl');
     const flashAttention: FlashAttentionMode = usesGpu
-      ? tier === 'SAFE'
-        ? 'auto'
-        : 'on'
+      ? tier === 'PERFORMANCE'
+        ? 'on'
+        : 'auto'
       : 'off';
 
     // Adaptive context sizing during profile synthesis (always disclosed in warnings/rationale)
@@ -382,9 +382,9 @@ export class ModelOptimizer {
 
     const rationale =
       tier === 'SAFE'
-        ? 'Prioritizes OS stability with conservative GPU allocation, compact Q4_0 KV cache, and maximum headroom.'
+        ? 'Prioritizes OS stability with conservative GPU allocation, compact FP16 KV cache, and maximum headroom.'
         : tier === 'BALANCED'
-          ? 'Balances model intelligence, practical context length, and hardware acceleration with Q8_0 KV cache.'
+          ? 'Balances model intelligence, practical context length, and hardware acceleration with FP16 KV cache.'
           : 'Maximizes throughput with full GPU offload, FP16 KV cache, and larger prompt-processing batches when memory allows.';
 
     return {
