@@ -1,6 +1,7 @@
 import type { ModelFileSystem } from './ModelLibrary';
 import type { DownloadTransport } from './DownloadManager';
-import { InstalledModel } from '../types';
+import { normalizeGgufKv } from '../inference/GgufParser';
+import { GgufMetadata, InstalledModel } from '../types';
 import { ModelLibrary } from './ModelLibrary';
 
 function decodeBase64ToBytes(base64: string): Uint8Array {
@@ -52,6 +53,32 @@ export class RnfsModelFileSystem implements ModelFileSystem {
   async readHeaderBytes(path: string, maxBytes: number): Promise<Uint8Array> {
     const b64 = await this.getFs().read(path, maxBytes, 0, 'base64');
     return decodeBase64ToBytes(b64);
+  }
+
+  async readGgufMetadata(
+    path: string,
+    fileSizeBytes: number,
+    filename: string,
+  ): Promise<GgufMetadata | null> {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const llama = require('llama.rn') as {
+        loadLlamaModelInfo?: (modelPath: string) => Promise<Record<string, unknown>>;
+      };
+      if (typeof llama.loadLlamaModelInfo !== 'function') {
+        return null;
+      }
+      const info = await llama.loadLlamaModelInfo(path);
+      if (!info || typeof info !== 'object') {
+        return null;
+      }
+      return normalizeGgufKv(info, {
+        fileSizeBytes,
+        fallbackFilename: filename,
+      });
+    } catch {
+      return null;
+    }
   }
 
   async deleteFile(path: string): Promise<void> {
@@ -194,7 +221,7 @@ export class NativeDocumentPickerAdapter implements DocumentPickerAdapter {
       );
     }
 
-    const normalizedPath = copied.localUri.replace(/^file:\/\//, '');
+    const normalizedPath = decodeURIComponent(copied.localUri.replace(/^file:\/\//, ''));
     return { localPath: normalizedPath, fileName };
   }
 }
