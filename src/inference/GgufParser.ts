@@ -340,16 +340,23 @@ export function normalizeGgufKv(
 ): GgufMetadata {
   const arch = String(kv['general.architecture'] ?? 'llama').toLowerCase();
   const modelName = String(kv['general.name'] ?? opts.fallbackFilename.replace(/\.gguf$/i, ''));
-  const fileTypeCode =
-    typeof kv['general.file_type'] === 'number' ? kv['general.file_type'] : undefined;
+  const toFiniteNumber = (v: unknown): number =>
+    typeof v === 'number'
+      ? v
+      : typeof v === 'string' && v.trim() !== ''
+        ? Number(v)
+        : NaN;
+
+  const rawFileType = toFiniteNumber(kv['general.file_type']);
+  const fileTypeCode = Number.isFinite(rawFileType) ? rawFileType : undefined;
 
   const quantization: QuantizationType =
     (fileTypeCode !== undefined ? GGUF_FILE_TYPE_MAP[fileTypeCode] : undefined) ??
     inferQuantizationFromFilename(opts.fallbackFilename);
 
   const num = (key: string, fallback: number): number => {
-    const v = kv[key];
-    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+    const parsed = toFiniteNumber(kv[key]);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
   };
 
   const layerCount = num(`${arch}.block_count`, 32);
