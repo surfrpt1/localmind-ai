@@ -1,6 +1,25 @@
 name: iOS Build Validation (macOS Runner)
 
 on:
+  push:
+    branches:
+      - main
+      - fix/stage-8a-stabilization
+    paths:
+      - 'ios/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/**'
+      - '.github/workflows/ios-validate.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'ios/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/**'
+      - '.github/workflows/ios-validate.yml'
   workflow_dispatch:
 
 jobs:
@@ -11,8 +30,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
+          cache: 'npm'
       - name: Install npm dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci
       - name: Install CocoaPods
         run: |
           cd ios
