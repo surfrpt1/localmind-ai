@@ -91,3 +91,26 @@ Completed: 2026-12-28
 - **Physical-Device Status**: Milestone 7 + native GGUF import (`loadLlamaModelInfo`) + FP16 KV cache loading were verified by the user on a physical **iPad Air 5 (Apple M1, 8 GB RAM)**; the **Stage 8A UI redesign itself has not yet been visually tested on physical iPadOS or Android hardware**.
 - **Multimodal Attachments**: Intentionally **not active** in Stage 8A (drawer/composer tray explicitly marks Images & Documents as Stage 8B, Audio as Stage 8C, Video as Stage 8D).
 - **Remaining Work**: Stages **8B** (Images + Vision `mmproj` + Local Document/RAG), **8C** (Reasoning Controls + Local ASR/TTS), **8D** (Local Video Frame Understanding), **8E** (Local Image/Audio/Video Generation Research & Engines), and **8F** (Integration, Optimization & Physical Device Testing).
+
+---
+
+# Stage 8A — Physical iPad Air 5 Chat Rendering & Thinking Separation Fixes
+
+Completed: 2026-12-30
+
+## Root Causes Identified
+- **Thinking/reply concatenation**: `llama.rn@0.13.1` exposes structured `TokenData.content` alongside `TokenData.reasoning_content` and raw `TokenData.accumulated_text`. Previously `LlamaRnEngine.ts` ignored `tokenData.content` and forwarded raw `tokenData.accumulated_text` into `useAppStore.streamingText`, causing `<think>...</think>` blocks and final answers to render together. `ChatScreen.tsx` also lacked a separate collapsible reasoning section.
+- **Message action overlap & dense spacing**: `msgActions` (`Copy`, `Edit`, `Regenerate`) sat directly beneath selectable Markdown text with only `marginTop: 8` and no divider/minimum height. `parseInlineSegments` did not parse nested bold/italic/inline-code tokens, and fenced code `ScrollView` lacked `nestedScrollEnabled` / visible horizontal indicator.
+
+## Changes Implemented
+- Added `src/inference/reasoningParser.ts` (handles structured `llama.rn` `content`/`reasoning_content`, literal `<think>...</think>` blocks, multiple blocks, unclosed streaming blocks, and partial tags split across token boundaries).
+- Added `src/components/ThinkingSection.tsx` (collapsible, default-collapsed `Thinking` card rendered strictly when the model provides reasoning content).
+- Updated `src/inference/InferenceEngine.ts` (optional `isThinking?: boolean` on `StreamTokenEvent`), `src/inference/LlamaRnEngine.ts` (structured channel separation + fallback stripping), and `src/state/useAppStore.ts` (`streamingReasoning`, `isStreamingThinking`, clean interruption/persistence without leaking `<think>` tags).
+- Upgraded `src/components/markdownParser.ts` and `src/components/MarkdownRenderer.tsx` (nested inline bold/italic/code, `***` delimiter handling, improved block spacing, smooth horizontal code scrolling on iPad).
+- Updated `src/screens/ChatScreen.tsx` (collapsible `ThinkingSection`, separated generating indicator from answer body, dedicated `msgActions` bar with top divider and touch targets, `onContentSizeChange` scroll anchoring) and `src/components/ChatComposer.tsx` (refined multiline height & touch targets).
+- Added `__tests__/thinkingAndStreaming.test.ts` (10 regression tests).
+
+## Verification Results
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci --verbose`: **PASS** — **12/12 test suites, 45/45 tests passing** (10 new tests in `thinkingAndStreaming.test.ts` + all 11 prior suites / 35 tests).
+- **Physical-Device Re-test Status**: Not yet re-tested on physical iPad Air 5 with a newly built IPA containing these fixes.
