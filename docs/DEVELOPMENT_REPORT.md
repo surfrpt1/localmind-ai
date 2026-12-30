@@ -75,14 +75,16 @@ Completed: 2026-12-28
   - Milestone 7 baseline (**9 suites, 25 tests**): `ggufParser` (4), `inferenceEngine` (2), `modelLibrary` (4), `deviceProfiler` (3), `modelOptimizer` (4), `benchmarkRunner` (1), `localDatabase` (1), `sqlitePersistence` (1), `milestone7Integration` (5).
   - Stage 8A UI suite (**+1 suite, +4 tests**): `stage8aUi.test.ts` (responsive breakpoints, Markdown block/inline parsing + unclosed streaming fences, and honest model capability/compatibility metadata) — this brought the pre-stabilization report to 10/10 suites, 29/29 tests.
   - Stage 8A stabilization regression suite (**+1 suite, +6 tests**): `messageRegeneration.test.ts` (latest response regeneration, older turn regeneration, edit-and-regenerate without duplication, repeated regeneration duplicate prevention, partial/empty cancellation, and failure recovery).
-- **GitHub Actions CI (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e` on PR #1)**:
-  - `CI — Typecheck & Tests` (`on: push`, run `52500542789`): **PASS** (`verify`, 34s).
-  - `CI — Typecheck & Tests` (`on: pull_request`, run `52500551301`): **PASS**.
-- **iOS Build Validation (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e` on PR #1)**:
-  - `iOS Build Validation (macOS Runner)` #20 (`on: pull_request`, run `52500551266`): **PASS** (`ios-simulator-build` 5m 55s, total 12m 1s; includes XcodeGen, JS bundling, CocoaPods, and unsigned Simulator build).
+- **GitHub Actions CI (`db16c052ad9e53c5d5db8470e7b63ed50cbbb704` on PR #1)**:
+  - `CI — Typecheck & Tests` (`on: push`, run #50): **PASS**.
+  - `CI — Typecheck & Tests` (`on: pull_request`, run #51): **PASS**.
+  - Prior `fccd2b4` runs: `on: push` (run `52500542789`, 34s) **PASS**, `on: pull_request` (run `52500551301`) **PASS**.
+- **iOS Build Validation (PR #1)**:
+  - `iOS Build Validation (macOS Runner)` run #21 (`db16c052ad9e53c5d5db8470e7b63ed50cbbb704`): **PASS**.
+  - Prior run #20 (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e`, run `52500551266`): **PASS** (`ios-simulator-build` 5m 55s, total 12m 1s; includes XcodeGen, JS bundling, CocoaPods, and unsigned Simulator build).
 - **Android Debug APK (`android-release.yml`, `build_type=debug`)**:
   - Run #10 (`adbd3f046c04051ffafdbb1ab769aca6d3ed0dfb`, prior to app icon commit): **PASS** (28m 14s, Gradle 9.4.1 `assembleDebug`); artifact `localmind-ai-android-apk` uploaded (`https://github.com/surfrpt1/localmind-ai/actions/runs/52493712208/artifacts/18135880336`).
-  - Run #11 (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e`, includes app icon): **In progress** (`https://github.com/surfrpt1/localmind-ai/actions/runs/52703045322`).
+  - Run #11 (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e`, includes app icon): **PASS** (`https://github.com/surfrpt1/localmind-ai/actions/runs/52703045322`); artifact `localmind-ai-android-apk` uploaded successfully.
 
 ## Known Limitations & Physical-Device Testing Status (Stage 8A)
 
