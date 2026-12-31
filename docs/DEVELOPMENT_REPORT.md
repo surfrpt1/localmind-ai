@@ -114,3 +114,35 @@ Completed: 2026-12-30
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
 - `npm test -- --ci --verbose`: **PASS** — **12/12 test suites, 45/45 tests passing** (10 new tests in `thinkingAndStreaming.test.ts` + all 11 prior suites / 35 tests).
 - **Physical-Device Re-test Status**: Not yet re-tested on physical iPad Air 5 with a newly built IPA containing these fixes.
+
+---
+
+# Stage 8A — Physical iPad Air 5 Layout Unification & Reasoning Privacy Refinement
+
+Completed: 2026-12-31
+
+## Root Causes Identified
+- **Uncontained long assistant response & centered short bubbles**: `FlatList`'s `contentContainerStyle` set `alignItems: 'center'`, causing short `FlatList` cells to shrink-wrap and float in the center of the viewport while the long streaming response in `ListFooterComponent` expanded edge-to-edge past the horizontal padding without matching the completed card framing.
+- **Oversized landscape conversation drawer**: On an `1180x820` iPad Air 5 landscape screen, the docked `290px` sidebar plus the `82px` navigation rail consumed `372px` (~32% of screen width), unnecessarily narrowing the chat pane. The docked drawer also lacked its own collapse button.
+- **Hidden reasoning visibility**: `ThinkingSection.tsx` previously allowed expanding and reading hidden model reasoning text in the transcript.
+- **Unconditional streaming auto-scroll**: `onContentSizeChange` scrolled to the bottom on every token even when the user scrolled up to read earlier messages.
+
+## Changes Implemented
+- **`src/screens/ChatScreen.tsx`**:
+  - Unified completed and streaming assistant messages into a single shared `renderAssistantCard` helper with identical rounded card container, borders, padding, typography, metadata header, and full-width alignment inside centered `messageSlot` wrappers.
+  - Removed `alignItems: 'center'` from `FlatList` `contentContainerStyle`, added `paddingTop: 16`, `paddingBottom: 24`, and `minWidth: 0` on `chatPane`.
+  - Kept `Copy` and `Regenerate` controls strictly on completed assistant messages (hidden while streaming).
+  - Added `SCROLL_NEAR_BOTTOM_THRESHOLD` (`120px`) + `onScroll` tracking (`isNearBottomRef`) so streaming auto-scroll only engages when near the bottom.
+  - Removed rendering of private `reasoningContent` / `streamingReasoning` text; streaming header shows only generic status (`Thinking…` or `Generating…`) plus optional live `tok/s`.
+- **`src/components/ThinkingSection.tsx`**: Converted to a privacy-safe, non-expandable `Thinking…` status pill rendered strictly while active reasoning is streaming (`null` once completed).
+- **`src/theme/responsiveMetrics.ts` & `src/components/ConversationDrawer.tsx`**:
+  - Reduced docked landscape drawer width (`244px` on `1180px` iPad Air 5 landscape, `260px` on `>=1280px`, `224px` on `<1024px`) and tightened overlay modal width (`min(280px, 78%)`).
+  - Added `flexShrink: 0` to the docked drawer container and a direct collapse (`‹`) button in the docked drawer header alongside the header hamburger toggle.
+  - Increased tablet horizontal chat padding (`24px`) and `contentMaxWidth` (`860px`).
+- **`src/components/ChatComposer.tsx`**: Matched horizontal padding with the message list (`horizontalPadding`), added `flexShrink: 0`, and kept `paddingTop: 10, paddingBottom: 12` for comfortable spacing above the composer.
+- **`__tests__/chatLayoutAndPrivacy.test.ts`**: Added 8 regression tests covering responsive drawer width, horizontal padding, unified card layout, no actions while streaming, near-bottom scroll guard, reasoning privacy, drawer collapse/expand controls, composer padding/multiline, and long Markdown parsing.
+
+## Verification Results
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci`: **PASS** — **13/13 test suites, 53/53 tests passing** (`5.772 s`).
+- **Physical-Device Re-test Status**: Not yet verified on physical iPad Air 5 — requires building, sideloading, and testing a fresh Release `iphoneos` IPA containing these changes.
