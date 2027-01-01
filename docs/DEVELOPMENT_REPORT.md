@@ -191,7 +191,7 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 
 ## Automated Test & Lint Results (Local Sandbox)
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
-- `npm test -- --ci`: **PASS** — **14/14 test suites, 66/66 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
+- `npm test -- --ci`: **PASS** — **15/15 test suites, 71/71 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` and 5 tests in `__tests__/modelsScreenMmprojUi.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
 - `npm run lint`: **Not configured** (no ESLint configuration file exists in the repository).
 
 
@@ -200,6 +200,13 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 - **Supported Formats**: Restricted to `JPG`, `JPEG`, `PNG`, `BMP`, and `GIF` (`MAX_IMAGE_FILE_BYTES = 15 MiB`). `WEBP` and `HEIC`/`HEIF` are rejected with a clear user-facing message, and rejected copied files are cleaned up immediately.
 - **Media Path & Lifecycle Safety**: `normalizeLocalMediaPath()` strips `file://` and decodes URI components to match `llama.rn@0.13.1` path handling. `LlamaRnEngine.complete()` checks image file existence before marking `generating = true`, preventing stuck generation state. `deleteConversation()` only deletes local attachment files not referenced by any remaining conversation.
 - **Stricter Projector Pairing**: Local imports without `hfRepoId` require an exact normalized model identifier match or `>= 2` specific non-generic shared tokens.
+
+
+## Model Library `.mmproj` Controls (`src/screens/ModelsScreen.tsx`)
+- Wired existing `useAppStore.importMmprojForModel(modelId)` and `useAppStore.removeMmprojFromModel(modelId)` actions (reusing `NativeDocumentPickerAdapter.pickMmprojFile()`, compatibility validation, and SQLite v3 persistence with zero duplicate logic).
+- Each model card now displays a **Vision Projector (`.mmproj`)** section showing the attached filename, file size, and honest status: **`No projector attached`**, **`Projector attached — Vision not initialized`**, or **`Vision ready`** (strictly when the model is loaded and native multimodal initialization succeeded).
+- Added **`Attach mmproj`** / **`Replace mmproj`** and **`Remove mmproj`** controls with loading states (`Attaching…` / `Removing…`), inline success banner, error reporting via the existing `lastError` banner, and guards disabling controls during active inference, model loading, or another projector operation.
+- Hardened `importMmprojForModel()` to refuse running during active generation and unlink rejected copied projector files; hardened `removeMmprojFromModel()` to refuse running during active generation, release multimodal resources first if loaded, and unlink orphaned projector files only when not referenced by another installed model.
 
 ## Out of Scope (Not Started)
 - Stage 8B-2 (Local documents & RAG), Stage 8C (Audio/ASR/TTS), Stage 8D (Video frame understanding), and Stage 8E (Generative media) remain explicitly out of scope.
