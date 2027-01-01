@@ -152,7 +152,7 @@ Completed: 2026-12-31
 
 # Stage 8B-1 — Image Attachments & Local Vision Inference
 
-Completed (code & unit tests; pending CI/native build & physical iPad verification): 2027-01-01
+Completed & Physically Verified on iPad Air 5 (Apple M1, 8 GB RAM): 2027-01-01
 
 ## Phase 0 API Audit (`llama.rn@0.13.1`, zero new dependencies)
 Verified directly against installed `node_modules/llama.rn/lib/typescript/index.d.ts` and `types.d.ts`:
@@ -191,7 +191,7 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 
 ## Automated Test & Lint Results (Local Sandbox)
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
-- `npm test -- --ci`: **PASS** — **15/15 test suites, 71/71 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` and 5 tests in `__tests__/modelsScreenMmprojUi.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
+- `npm test -- --ci`: **PASS** — **15/15 test suites, 72/72 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` and 6 tests in `__tests__/modelsScreenMmprojUi.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
 - `npm run lint`: **Not configured** (no ESLint configuration file exists in the repository).
 
 
@@ -211,8 +211,21 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 ## Out of Scope (Not Started)
 - Stage 8B-2 (Local documents & RAG), Stage 8C (Audio/ASR/TTS), Stage 8D (Video frame understanding), and Stage 8E (Generative media) remain explicitly out of scope.
 
-## Known Limitations & Next Physical-Device Checks
-- Physical iPad Air 5 (Apple M1, 8 GB RAM) vision inference with a real GGUF vision model + matching `mmproj` file has **not yet been verified** on device.
+## On-Device Verification Fixes (iPad Air 5)
+- Added `'qwen2vl'` and `'qwen25vl'` to `SUPPORTED_LLAMA_CPP_ARCHITECTURES` (`src/inference/GgufParser.ts`).
+- Added `extractPickedFilename()` (`src/models/NativeModelTransfer.ts`) to recover the original filename from `picked.uri` when iPadOS Files omits `picked.name`.
+- Preserved decimal version numbers (`qwen2.5`, `3.2`) in `extractSpecificTokens()` (`src/models/VisionSupport.ts`) so local `Qwen2.5-VL-3B` models match their corresponding `mmproj-Qwen2.5-VL-3B-Instruct` projector.
+- Formatted the latest user message's `content` as OpenAI-style multimodal parts (`[{ type: 'image_url', image_url: { url } }, { type: 'text', text }]`) in `LlamaRnEngine.complete()` whenever `mediaPaths.length > 0` so `llama.rn@0.13.1` injects `RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER`.
+
+## Physical-Device Verification Status (Stage 8B-1)
+- **Status: COMPLETE** — The owner installed the latest unsigned iOS IPA from `feat/stage-8b1-local-vision` on an **iPad Air 5 (Apple M1, 8 GB RAM)** and verified the full local vision workflow using a real GGUF vision model and its matching `.mmproj` projector:
+  - Importing the vision GGUF and attaching its matching `.mmproj` via Model Library controls.
+  - Attaching a local image in Chat and viewing the thumbnail preview.
+  - Automatic context reload with `ctxShift: false` and multimodal projector initialization.
+  - Local on-device vision inference streaming cleanly with no external uploads.
+
+## Known Limitations
 - Camera capture is intentionally omitted in Stage 8B-1 (photo library / file picker only).
 - Single image per message (`MAX_IMAGES_PER_MESSAGE = 1`) for mobile memory safety.
+- `WEBP` and `HEIC`/`HEIF` are explicitly rejected (supported formats: `JPG`, `JPEG`, `PNG`, `BMP`, `GIF`).
 
