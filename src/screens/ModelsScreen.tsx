@@ -9,17 +9,25 @@ import {
   View,
 } from 'react-native';
 import { ProfileCard } from '../components/ProfileCard';
+import { getModelCapabilitySummary } from '../models/ModelCapabilities';
 import { useAppStore } from '../state/useAppStore';
 import { formatBytes } from '../theme/tokens';
 import { useResponsiveLayout } from '../theme/useResponsiveLayout';
 import { InstalledModel, OptimizationTier } from '../types';
 
-export const ModelsScreen: React.FC = () => {
-  const { theme } = useResponsiveLayout();
+export interface ModelsScreenProps {
+  onNavigate?: (tab: string) => void;
+}
+
+export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
+  const { theme, isTablet, horizontalPadding } = useResponsiveLayout();
   const [searchQuery, setSearchQuery] = useState('Qwen2.5 GGUF');
   const [selectedModel, setSelectedModel] = useState<InstalledModel | null>(null);
 
   const installedModels = useAppStore((s) => s.installedModels);
+  const loadedModel = useAppStore((s) => s.loadedModel);
+  const loadedModelMeta = useAppStore((s) => s.loadedModelMeta);
+  const deviceProfile = useAppStore((s) => s.deviceProfile);
   const downloads = useAppStore((s) => s.downloads);
   const activePlan = useAppStore((s) => s.activeOptimizationPlan);
   const loadingProgress = useAppStore((s) => s.loadingProgress);
@@ -30,6 +38,7 @@ export const ModelsScreen: React.FC = () => {
   const importLocalGgufFromPicker = useAppStore((s) => s.importLocalGgufFromPicker);
   const computeOptimizationPlan = useAppStore((s) => s.computeOptimizationPlan);
   const loadModelWithTier = useAppStore((s) => s.loadModelWithTier);
+  const unloadCurrentModel = useAppStore((s) => s.unloadCurrentModel);
   const removeInstalledModel = useAppStore((s) => s.removeInstalledModel);
   const searchHuggingFace = useAppStore((s) => s.searchHuggingFace);
   const fetchHuggingFaceFiles = useAppStore((s) => s.fetchHuggingFaceFiles);
@@ -37,6 +46,7 @@ export const ModelsScreen: React.FC = () => {
   const pauseDownload = useAppStore((s) => s.pauseDownload);
   const resumeDownload = useAppStore((s) => s.resumeDownload);
   const cancelDownload = useAppStore((s) => s.cancelDownload);
+  const clearError = useAppStore((s) => s.clearError);
 
   const handleInspect = (model: InstalledModel) => {
     setSelectedModel(model);
@@ -46,30 +56,87 @@ export const ModelsScreen: React.FC = () => {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: theme.bg }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingHorizontal: horizontalPadding }]}
+      keyboardShouldPersistTaps="handled"
     >
       <View style={styles.headerRow}>
-        <Text style={[styles.heading, { color: theme.textPrimary }]}>Model Library</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.heading, { color: theme.textPrimary }]}>Model Library</Text>
+          <Text style={[styles.subheading, { color: theme.textMuted }]}>
+            Manage offline GGUF models, memory profiles, and Hugging Face downloads
+          </Text>
+        </View>
         <TouchableOpacity
-          style={[styles.smallBtn, { backgroundColor: theme.accent }]}
+          style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
           onPress={() => importLocalGgufFromPicker()}
         >
-          <Text style={styles.smallBtnText}>+ Import Local .gguf</Text>
+          <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>+ Import .gguf</Text>
         </TouchableOpacity>
       </View>
 
       {lastError && (
-        <View style={[styles.card, { backgroundColor: theme.surfaceElevated, borderColor: theme.danger }]}>
-          <Text style={{ color: theme.danger, fontSize: 13 }}>{lastError}</Text>
+        <View
+          style={[
+            styles.card,
+            styles.errorRow,
+            { backgroundColor: theme.dangerSoft, borderColor: theme.danger },
+          ]}
+        >
+          <Text style={{ color: theme.danger, fontSize: 13, flex: 1 }}>{lastError}</Text>
+          <TouchableOpacity onPress={clearError}>
+            <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
+          </TouchableOpacity>
         </View>
       )}
 
       {loadingProgress !== null && (
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.accent }]}>
-          <ActivityIndicator color={theme.accent} />
-          <Text style={[styles.meta, { color: theme.textPrimary, marginTop: 6 }]}>
-            Loading GGUF into local runtime: {Math.round(loadingProgress)}%
-          </Text>
+          <View style={styles.loadingRow}>
+            <ActivityIndicator color={theme.accent} />
+            <Text style={[styles.modelName, { color: theme.textPrimary }]}>
+              Loading GGUF into local runtime: {Math.round(loadingProgress)}%
+            </Text>
+          </View>
+        </View>
+      )}
+
+      {loadedModel && loadedModelMeta && (
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.successSoft, borderColor: theme.success },
+          ]}
+        >
+          <View style={styles.loadedHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.loadedKicker, { color: theme.success }]}>
+                CURRENTLY LOADED IN RUNTIME
+              </Text>
+              <Text style={[styles.modelName, { color: theme.textPrimary, marginTop: 2 }]}>
+                {loadedModelMeta.name} ({loadedModelMeta.quantization})
+              </Text>
+              <Text style={[styles.meta, { color: theme.textSecondary }]}>
+                Backend: {loadedModel.activeBackend} · Context: {loadedModel.config.contextLength} ·
+                GPU layers: {loadedModel.config.gpuLayers} · Loaded in {loadedModel.loadTimeMs} ms
+              </Text>
+            </View>
+            <View style={styles.rowBtns}>
+              {onNavigate && (
+                <TouchableOpacity
+                  style={[styles.smallBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => onNavigate('Chat')}
+                >
+                  <Text style={[styles.smallBtnText, { color: theme.accentText }]}>Open Chat</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={[styles.smallBtnOutline, { borderColor: theme.danger }]}
+                onPress={() => unloadCurrentModel()}
+              >
+                <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '700' }}>Unload</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
       )}
 
@@ -84,13 +151,14 @@ export const ModelsScreen: React.FC = () => {
                 ? Math.min(100, Math.round((dl.downloadedBytes / dl.expectedBytes) * 100))
                 : 0;
             return (
-              <View key={dl.id} style={[styles.modelRow, { borderColor: theme.border }]}>
+              <View key={dl.id} style={[styles.modelRow, { borderColor: theme.borderSubtle }]}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.modelName, { color: theme.textPrimary }]} numberOfLines={1}>
                     {dl.filename}
                   </Text>
                   <Text style={[styles.meta, { color: theme.textSecondary }]}>
-                    {dl.status.toUpperCase()} · {pct}% ({formatBytes(dl.downloadedBytes)} / {formatBytes(dl.expectedBytes)})
+                    {dl.status.toUpperCase()} · {pct}% ({formatBytes(dl.downloadedBytes)} /{' '}
+                    {formatBytes(dl.expectedBytes)})
                   </Text>
                   {dl.error && (
                     <Text style={[styles.meta, { color: theme.danger }]}>{dl.error}</Text>
@@ -102,7 +170,9 @@ export const ModelsScreen: React.FC = () => {
                       style={[styles.smallBtnOutline, { borderColor: theme.warning }]}
                       onPress={() => pauseDownload(dl.id)}
                     >
-                      <Text style={{ color: theme.warning, fontSize: 12, fontWeight: '600' }}>Pause</Text>
+                      <Text style={{ color: theme.warning, fontSize: 12, fontWeight: '600' }}>
+                        Pause
+                      </Text>
                     </TouchableOpacity>
                   )}
                   {(dl.status === 'paused' || dl.status === 'failed') && (
@@ -110,15 +180,19 @@ export const ModelsScreen: React.FC = () => {
                       style={[styles.smallBtn, { backgroundColor: theme.accent }]}
                       onPress={() => resumeDownload(dl.id)}
                     >
-                      <Text style={styles.smallBtnText}>Resume</Text>
+                      <Text style={[styles.smallBtnText, { color: theme.accentText }]}>Resume</Text>
                     </TouchableOpacity>
                   )}
-                  {(dl.status === 'downloading' || dl.status === 'paused' || dl.status === 'queued') && (
+                  {(dl.status === 'downloading' ||
+                    dl.status === 'paused' ||
+                    dl.status === 'queued') && (
                     <TouchableOpacity
                       style={[styles.smallBtnOutline, { borderColor: theme.danger }]}
                       onPress={() => cancelDownload(dl.id)}
                     >
-                      <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '600' }}>Cancel</Text>
+                      <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '600' }}>
+                        Cancel
+                      </Text>
                     </TouchableOpacity>
                   )}
                 </View>
@@ -134,33 +208,102 @@ export const ModelsScreen: React.FC = () => {
         </Text>
         {installedModels.length === 0 ? (
           <Text style={[styles.meta, { color: theme.textMuted }]}>
-            Tap "+ Import Local .gguf" to pick a model from device storage or download one from Hugging Face below.
+            Tap "+ Import .gguf" to pick a model from device storage or download one from Hugging Face below.
           </Text>
         ) : (
-          installedModels.map((model) => (
-            <View key={model.id} style={[styles.modelRow, { borderColor: theme.border }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.modelName, { color: theme.textPrimary }]}>{model.name}</Text>
-                <Text style={[styles.meta, { color: theme.textSecondary }]}>
-                  {model.quantization} · {formatBytes(model.fileSizeBytes)} · {model.metadata.architecture} · Max ctx {model.metadata.maxContextLength}
-                </Text>
-              </View>
-              <View style={styles.rowBtns}>
-                <TouchableOpacity
-                  style={[styles.smallBtn, { backgroundColor: theme.accent }]}
-                  onPress={() => handleInspect(model)}
+          <View style={isTablet ? styles.tabletGrid : undefined}>
+            {installedModels.map((model) => {
+              const isLoaded = loadedModelMeta?.id === model.id;
+              const summary = getModelCapabilitySummary(model, deviceProfile);
+              const badgeColor =
+                summary.compatibilityStatus === 'COMPATIBLE'
+                  ? theme.success
+                  : summary.compatibilityStatus === 'TIGHT'
+                    ? theme.warning
+                    : summary.compatibilityStatus === 'INCOMPATIBLE'
+                      ? theme.danger
+                      : theme.textMuted;
+              const badgeBg =
+                summary.compatibilityStatus === 'COMPATIBLE'
+                  ? theme.successSoft
+                  : summary.compatibilityStatus === 'TIGHT'
+                    ? theme.warningSoft
+                    : summary.compatibilityStatus === 'INCOMPATIBLE'
+                      ? theme.dangerSoft
+                      : theme.surfaceElevated;
+
+              return (
+                <View
+                  key={model.id}
+                  style={[
+                    styles.installedCard,
+                    isTablet && styles.tabletGridCard,
+                    {
+                      backgroundColor: theme.bg,
+                      borderColor: isLoaded ? theme.accent : theme.border,
+                    },
+                  ]}
                 >
-                  <Text style={styles.smallBtnText}>Optimize & Load</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.smallBtnOutline, { borderColor: theme.danger }]}
-                  onPress={() => removeInstalledModel(model.id)}
-                >
-                  <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '600' }}>Delete</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ))
+                  <View style={styles.installedTop}>
+                    <Text style={[styles.modelName, { color: theme.textPrimary, flex: 1 }]} numberOfLines={1}>
+                      {model.name}
+                    </Text>
+                    {isLoaded && (
+                      <View style={[styles.pill, { backgroundColor: theme.accentSoft }]}>
+                        <Text style={[styles.pillText, { color: theme.accent }]}>LOADED</Text>
+                      </View>
+                    )}
+                    <View style={[styles.pill, { backgroundColor: badgeBg }]}>
+                      <Text style={[styles.pillText, { color: badgeColor }]}>
+                        {summary.compatibilityLabel}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={[styles.meta, { color: theme.textSecondary }]}>
+                    {formatBytes(model.fileSizeBytes)} · {model.quantization} · {summary.formatLabel} ·{' '}
+                    {model.metadata.architecture}
+                  </Text>
+                  <Text style={[styles.meta, { color: theme.textMuted }]}>
+                    Capabilities: {summary.capabilities.join(', ')} · Est. RAM:{' '}
+                    {summary.estimatedRamBytes !== null
+                      ? `${formatBytes(summary.estimatedRamBytes)} (Theoretical)`
+                      : 'Pending'}{' '}
+                    · Max ctx {model.metadata.maxContextLength}
+                  </Text>
+
+                  <View style={[styles.rowBtns, { marginTop: 10 }]}>
+                    <TouchableOpacity
+                      style={[styles.smallBtn, { backgroundColor: theme.accent }]}
+                      onPress={() => handleInspect(model)}
+                    >
+                      <Text style={[styles.smallBtnText, { color: theme.accentText }]}>
+                        {isLoaded ? 'Profiles / Switch' : 'Optimize & Load'}
+                      </Text>
+                    </TouchableOpacity>
+                    {isLoaded && (
+                      <TouchableOpacity
+                        style={[styles.smallBtnOutline, { borderColor: theme.warning }]}
+                        onPress={() => unloadCurrentModel()}
+                      >
+                        <Text style={{ color: theme.warning, fontSize: 12, fontWeight: '600' }}>
+                          Unload
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={[styles.smallBtnOutline, { borderColor: theme.danger }]}
+                      onPress={() => removeInstalledModel(model.id)}
+                    >
+                      <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '600' }}>
+                        Delete
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
         )}
       </View>
 
@@ -203,18 +346,21 @@ export const ModelsScreen: React.FC = () => {
             onChangeText={setSearchQuery}
             placeholder="Search Qwen, Llama, Gemma, Mistral, Phi, DeepSeek..."
             placeholderTextColor={theme.textMuted}
-            style={[styles.searchInput, { color: theme.textPrimary, borderColor: theme.border }]}
+            style={[
+              styles.searchInput,
+              { backgroundColor: theme.bg, color: theme.textPrimary, borderColor: theme.border },
+            ]}
           />
           <TouchableOpacity
             style={[styles.smallBtn, { backgroundColor: theme.accent }]}
             onPress={() => searchHuggingFace(searchQuery)}
           >
-            <Text style={styles.smallBtnText}>Search</Text>
+            <Text style={[styles.smallBtnText, { color: theme.accentText }]}>Search</Text>
           </TouchableOpacity>
         </View>
 
         {hfSearchResults.map((repo) => (
-          <View key={repo.repoId} style={[styles.repoBlock, { borderColor: theme.border }]}>
+          <View key={repo.repoId} style={[styles.repoBlock, { borderColor: theme.borderSubtle }]}>
             <View style={styles.repoHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.modelName, { color: theme.textPrimary }]}>
@@ -228,12 +374,14 @@ export const ModelsScreen: React.FC = () => {
                 style={[styles.smallBtnOutline, { borderColor: theme.accent }]}
                 onPress={() => fetchHuggingFaceFiles(repo.repoId)}
               >
-                <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '600' }}>Quantizations</Text>
+                <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '600' }}>
+                  Quantizations
+                </Text>
               </TouchableOpacity>
             </View>
 
             {hfRepoFiles[repo.repoId]?.map((f) => (
-              <View key={f.filename} style={[styles.fileRow, { borderColor: theme.border }]}>
+              <View key={f.filename} style={[styles.fileRow, { borderColor: theme.borderSubtle }]}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.fileItem, { color: theme.textPrimary }]} numberOfLines={1}>
                     {f.filename}
@@ -246,7 +394,7 @@ export const ModelsScreen: React.FC = () => {
                   style={[styles.smallBtn, { backgroundColor: theme.accent }]}
                   onPress={() => startHfFileDownload(f)}
                 >
-                  <Text style={styles.smallBtnText}>Download</Text>
+                  <Text style={[styles.smallBtnText, { color: theme.accentText }]}>Download</Text>
                 </TouchableOpacity>
               </View>
             ))}
@@ -259,23 +407,88 @@ export const ModelsScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 16 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
-  heading: { fontSize: 24, fontWeight: '800' },
+  content: { paddingVertical: 16 },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+    gap: 10,
+  },
+  heading: { fontSize: 22, fontWeight: '800' },
+  subheading: { fontSize: 12, marginTop: 2 },
   card: { borderRadius: 14, borderWidth: 1, padding: 14, marginBottom: 14 },
+  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  loadedHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  loadedKicker: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
   sectionTitle: { fontSize: 16, fontWeight: '700', marginBottom: 10 },
-  modelRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: 1, gap: 10 },
+  tabletGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  installedCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+  },
+  tabletGridCard: {
+    width: '48.8%',
+    marginBottom: 0,
+  },
+  installedTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  pill: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+  },
+  pillText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    gap: 10,
+  },
   repoBlock: { paddingVertical: 10, borderTopWidth: 1 },
   repoHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  fileRow: { flexDirection: 'row', alignItems: 'center', paddingTop: 8, marginTop: 8, borderTopWidth: 1, gap: 10 },
+  fileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 8,
+    marginTop: 8,
+    borderTopWidth: 1,
+    gap: 10,
+  },
   modelName: { fontSize: 14, fontWeight: '700' },
-  meta: { fontSize: 12, marginTop: 2 },
-  rowBtns: { flexDirection: 'row', gap: 8 },
+  meta: { fontSize: 12, marginTop: 2, lineHeight: 17 },
+  rowBtns: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  primaryBtn: { paddingHorizontal: 13, paddingVertical: 9, borderRadius: 10 },
+  primaryBtnText: { fontWeight: '700', fontSize: 12 },
   smallBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
-  smallBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 12 },
+  smallBtnText: { fontWeight: '700', fontSize: 12 },
   smallBtnOutline: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1 },
   searchRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-  searchInput: { flex: 1, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
+  searchInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
   fileItem: { fontSize: 12, fontWeight: '600' },
   warnBox: { fontSize: 13, fontWeight: '600', marginBottom: 10 },
 });

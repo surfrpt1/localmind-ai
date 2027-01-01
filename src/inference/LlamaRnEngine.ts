@@ -13,6 +13,7 @@ import {
   NativeBenchmarkOutput,
   RuntimeBackendDevice,
 } from './InferenceEngine';
+import { extractStreamChannels, splitThinkingAndContent } from './reasoningParser';
 
 export interface LlamaRnModuleBinding {
   initLlama: (
@@ -267,13 +268,21 @@ export class LlamaRnEngine implements IInferenceEngine {
         (tokenData) => {
           tokensGenerated += 1;
           const piece = tokenData.token ?? '';
-          accumulated = tokenData.accumulated_text ?? accumulated + piece;
+          const channels = extractStreamChannels({
+            token: piece,
+            structuredContent: tokenData.content,
+            accumulatedText: tokenData.accumulated_text,
+            structuredReasoning: tokenData.reasoning_content,
+            previousRawAccumulated: accumulated,
+          });
+          accumulated = channels.rawAccumulated;
           const elapsedMs = Math.max(1, Date.now() - startedAt);
           if (request.onToken) {
             request.onToken({
               token: piece,
-              accumulatedText: accumulated,
-              reasoningContent: tokenData.reasoning_content,
+              accumulatedText: channels.content,
+              reasoningContent: channels.reasoning || undefined,
+              isThinking: channels.isThinking,
               tokensGeneratedSoFar: tokensGenerated,
               elapsedMs,
               liveTokensPerSecond: (tokensGenerated * 1000) / elapsedMs,
@@ -283,9 +292,14 @@ export class LlamaRnEngine implements IInferenceEngine {
       );
 
       const timings = result.timings;
+      const separated = splitThinkingAndContent(
+        result.content !== undefined ? result.content : result.text,
+        result.reasoning_content,
+        { isStreaming: false },
+      );
       return {
-        content: result.content || result.text,
-        reasoningContent: result.reasoning_content || undefined,
+        content: separated.content,
+        reasoningContent: separated.reasoning || undefined,
         stoppedByUser: this.cancelRequested || Boolean(result.interrupted),
         contextFull: Boolean(result.context_full),
         timings: {

@@ -20,6 +20,7 @@ export interface StreamTokenEvent {
   token: string;
   accumulatedText: string;
   reasoningContent?: string;
+  isThinking?: boolean;
   tokensGeneratedSoFar: number;
   elapsedMs: number;
   liveTokensPerSecond: number;

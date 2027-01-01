@@ -3,6 +3,7 @@ import { BenchmarkRunner } from '../benchmark/BenchmarkRunner';
 import { DeviceProfiler } from '../hardware/DeviceProfiler';
 import { IInferenceEngine, LoadedModelState } from '../inference/InferenceEngine';
 import { LlamaRnEngine } from '../inference/LlamaRnEngine';
+import { splitThinkingAndContent } from '../inference/reasoningParser';
 import { DownloadManager } from '../models/DownloadManager';
 import { HuggingFaceClient } from '../models/HuggingFaceClient';
 import { ModelLibrary } from '../models/ModelLibrary';
@@ -51,6 +52,8 @@ export interface AppState {
   personas: Persona[];
   isGenerating: boolean;
   streamingText: string;
+  streamingReasoning: string;
+  isStreamingThinking: boolean;
   liveTokensPerSec: number | null;
 
   // Discovery & Downloads
@@ -96,7 +99,7 @@ export interface AppState {
   sendMessage: (userText: string) => Promise<void>;
   stopGeneration: () => Promise<void>;
   editMessageAndRegenerate: (messageId: string, newContent: string) => Promise<void>;
-  regenerateLastResponse: () => Promise<void>;
+  regenerateLastResponse: (assistantMessageId?: string) => Promise<void>;
 
   importLocalGgufFromPicker: () => Promise<InstalledModel | null>;
   searchHuggingFace: (query: string) => Promise<void>;
@@ -133,6 +136,20 @@ const defaultDownloadManager = new DownloadManager(
 );
 const defaultDocumentPicker = new NativeDocumentPickerAdapter();
 
+let messageIdSeq = 0;
+let lastMessageTimestampMs = 0;
+
+function nextMessageId(suffix: 'u' | 'a'): string {
+  messageIdSeq += 1;
+  return `msg-${Date.now()}-${messageIdSeq}-${suffix}`;
+}
+
+function nextMessageTimestamp(): string {
+  const now = Date.now();
+  lastMessageTimestampMs = now > lastMessageTimestampMs ? now : lastMessageTimestampMs + 1;
+  return new Date(lastMessageTimestampMs).toISOString();
+}
+
 export const useAppStore = create<AppState>((set, get) => {
   // Keep Zustand download state synchronized with DownloadManager progress events
   defaultDownloadManager.subscribe((updatedTask) => {
@@ -141,6 +158,108 @@ export const useAppStore = create<AppState>((set, get) => {
       return { downloads: [updatedTask, ...others] };
     });
   });
+
+  const generateAssistantReply = async (conv: Conversation): Promise<void> => {
+    const { db, engine } = get();
+    const convId = conv.id;
+    const history = db.listMessages(convId);
+
+    set({
+      messages: history,
+      isGenerating: true,
+      streamingText: '',
+      streamingReasoning: '',
+      isStreamingThinking: false,
+      liveTokensPerSec: null,
+      lastError: null,
+    });
+
+    try {
+      const promptMessages = [
+        ...(conv.systemPrompt ? [{ role: 'system' as const, content: conv.systemPrompt }] : []),
+        ...history.map((m) => ({ role: m.role, content: m.content })),
+      ];
+
+      const res = await engine.complete({
+        messages: promptMessages,
+        temperature: conv.generationOverrides?.temperature,
+        topK: conv.generationOverrides?.topK,
+        topP: conv.generationOverrides?.topP,
+        minP: conv.generationOverrides?.minP,
+        repeatPenalty: conv.generationOverrides?.repeatPenalty,
+        maxTokens: conv.generationOverrides?.maxTokens,
+        onToken: (ev) => {
+          const split = splitThinkingAndContent(ev.accumulatedText, ev.reasoningContent, {
+            isStreaming: true,
+          });
+          set({
+            streamingText: split.content,
+            streamingReasoning: split.reasoning,
+            isStreamingThinking:
+              Boolean(ev.isThinking) ||
+              split.isThinking ||
+              (split.hasReasoning && split.content.length === 0),
+            liveTokensPerSec: Number(ev.liveTokensPerSecond.toFixed(1)),
+          });
+        },
+      });
+
+      const finalSplit = splitThinkingAndContent(res.content, res.reasoningContent, {
+        isStreaming: false,
+      });
+      const hasContent = finalSplit.content.trim().length > 0;
+      const hasReasoning = finalSplit.reasoning.trim().length > 0;
+
+      if (res.stoppedByUser && !hasContent && !hasReasoning) {
+        set({
+          messages: db.listMessages(convId),
+          isGenerating: false,
+          streamingText: '',
+          streamingReasoning: '',
+          isStreamingThinking: false,
+          liveTokensPerSec: null,
+        });
+        return;
+      }
+
+      const assistantMsg: ChatMessage = {
+        id: nextMessageId('a'),
+        conversationId: convId,
+        role: 'assistant',
+        content: finalSplit.content,
+        reasoningContent: finalSplit.reasoning || undefined,
+        createdAt: nextMessageTimestamp(),
+        metrics: {
+          metricSource: 'measured',
+          promptTokens: res.timings.promptTokens,
+          generatedTokens: res.timings.predictedTokens,
+          promptTokensPerSecond: Number(res.timings.promptTokensPerSecond.toFixed(1)),
+          generationTokensPerSecond: Number(res.timings.generationTokensPerSecond.toFixed(1)),
+          durationMs: res.timings.predictedMs,
+        },
+      };
+
+      await db.saveMessage(assistantMsg);
+      set({
+        messages: db.listMessages(convId),
+        isGenerating: false,
+        streamingText: '',
+        streamingReasoning: '',
+        isStreamingThinking: false,
+        liveTokensPerSec: assistantMsg.metrics?.generationTokensPerSecond ?? null,
+      });
+    } catch (err) {
+      set({
+        messages: db.listMessages(convId),
+        isGenerating: false,
+        streamingText: '',
+        streamingReasoning: '',
+        isStreamingThinking: false,
+        liveTokensPerSec: null,
+        lastError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   return {
     initialized: false,
@@ -158,6 +277,8 @@ export const useAppStore = create<AppState>((set, get) => {
     personas: [],
     isGenerating: false,
     streamingText: '',
+    streamingReasoning: '',
+    isStreamingThinking: false,
     liveTokensPerSec: null,
 
     hfSearchResults: [],
@@ -370,6 +491,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!trimmed) return;
 
       const state = get();
+      if (state.isGenerating) return;
       if (!state.loadedModel) {
         set({ lastError: 'Load a GGUF model from the Models tab before sending a message.' });
         return;
@@ -383,11 +505,11 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const userMsg: ChatMessage = {
-        id: `msg-${Date.now()}-u`,
+        id: nextMessageId('u'),
         conversationId: convId!,
         role: 'user',
         content: trimmed,
-        createdAt: new Date().toISOString(),
+        createdAt: nextMessageTimestamp(),
       };
 
       await state.db.saveMessage(userMsg);
@@ -395,100 +517,80 @@ export const useAppStore = create<AppState>((set, get) => {
         await state.updateConversationSettings(conv.id, {
           title: trimmed.slice(0, 48),
         });
+        conv = get().conversations.find((c) => c.id === convId) ?? conv;
       }
 
-      const history = state.db.listMessages(convId!);
-      set({
-        messages: history,
-        isGenerating: true,
-        streamingText: '',
-        liveTokensPerSec: null,
-        lastError: null,
-      });
-
-      try {
-        const promptMessages = [
-          ...(conv.systemPrompt ? [{ role: 'system' as const, content: conv.systemPrompt }] : []),
-          ...history.map((m) => ({ role: m.role, content: m.content })),
-        ];
-
-        const res = await state.engine.complete({
-          messages: promptMessages,
-          temperature: conv.generationOverrides?.temperature,
-          topK: conv.generationOverrides?.topK,
-          topP: conv.generationOverrides?.topP,
-          minP: conv.generationOverrides?.minP,
-          repeatPenalty: conv.generationOverrides?.repeatPenalty,
-          maxTokens: conv.generationOverrides?.maxTokens,
-          onToken: (ev) => {
-            set({
-              streamingText: ev.accumulatedText,
-              liveTokensPerSec: Number(ev.liveTokensPerSecond.toFixed(1)),
-            });
-          },
-        });
-
-        const assistantMsg: ChatMessage = {
-          id: `msg-${Date.now()}-a`,
-          conversationId: convId!,
-          role: 'assistant',
-          content: res.content,
-          reasoningContent: res.reasoningContent,
-          createdAt: new Date().toISOString(),
-          metrics: {
-            metricSource: 'measured',
-            promptTokens: res.timings.promptTokens,
-            generatedTokens: res.timings.predictedTokens,
-            promptTokensPerSecond: Number(res.timings.promptTokensPerSecond.toFixed(1)),
-            generationTokensPerSecond: Number(res.timings.generationTokensPerSecond.toFixed(1)),
-            durationMs: res.timings.predictedMs,
-          },
-        };
-
-        await state.db.saveMessage(assistantMsg);
-        set({
-          messages: state.db.listMessages(convId!),
-          isGenerating: false,
-          streamingText: '',
-          liveTokensPerSec: assistantMsg.metrics?.generationTokensPerSecond ?? null,
-        });
-      } catch (err) {
-        set({
-          isGenerating: false,
-          streamingText: '',
-          lastError: err instanceof Error ? err.message : String(err),
-        });
-      }
+      await generateAssistantReply(conv);
     },
 
     stopGeneration: async () => {
       await get().engine.stopGeneration();
-      set({ isGenerating: false });
+      set({ isGenerating: false, isStreamingThinking: false });
     },
 
     editMessageAndRegenerate: async (messageId, newContent) => {
-      const { activeConversationId, db } = get();
-      if (!activeConversationId) return;
-      const msgs = db.listMessages(activeConversationId);
+      const trimmed = newContent.trim();
+      if (!trimmed) return;
+
+      const state = get();
+      if (state.isGenerating) return;
+      if (!state.activeConversationId) return;
+      if (!state.loadedModel) {
+        set({ lastError: 'Load a GGUF model from the Models tab before regenerating a response.' });
+        return;
+      }
+
+      const conv = state.conversations.find((c) => c.id === state.activeConversationId);
+      if (!conv) return;
+
+      const msgs = state.db.listMessages(state.activeConversationId);
       const target = msgs.find((m) => m.id === messageId);
       if (!target || target.role !== 'user') return;
 
-      await db.truncateMessagesAfter(activeConversationId, messageId);
-      const remaining = db.listMessages(activeConversationId).filter((m) => m.id !== messageId);
-      await db.saveMessage({ ...target, content: newContent, updatedAt: new Date().toISOString() });
-      set({ messages: [...remaining] });
-      await get().sendMessage(newContent);
+      await state.db.truncateMessagesAfter(state.activeConversationId, messageId);
+      await state.db.saveMessage({
+        ...target,
+        content: trimmed,
+        updatedAt: new Date().toISOString(),
+      });
+
+      await generateAssistantReply(conv);
     },
 
-    regenerateLastResponse: async () => {
-      const { activeConversationId, db } = get();
-      if (!activeConversationId) return;
-      const msgs = db.listMessages(activeConversationId);
-      const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-      if (!lastUser) return;
-      await db.truncateMessagesAfter(activeConversationId, lastUser.id);
-      set({ messages: db.listMessages(activeConversationId) });
-      await get().sendMessage(lastUser.content);
+    regenerateLastResponse: async (assistantMessageId) => {
+      const state = get();
+      if (state.isGenerating) return;
+      if (!state.activeConversationId) return;
+      if (!state.loadedModel) {
+        set({ lastError: 'Load a GGUF model from the Models tab before regenerating a response.' });
+        return;
+      }
+
+      const conv = state.conversations.find((c) => c.id === state.activeConversationId);
+      if (!conv) return;
+
+      const msgs = state.db.listMessages(state.activeConversationId);
+      let targetUser: ChatMessage | undefined;
+
+      if (assistantMessageId) {
+        const assistantIdx = msgs.findIndex(
+          (m) => m.id === assistantMessageId && m.role === 'assistant',
+        );
+        if (assistantIdx === -1) return;
+        for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+          if (msgs[i].role === 'user') {
+            targetUser = msgs[i];
+            break;
+          }
+        }
+      } else {
+        targetUser = [...msgs].reverse().find((m) => m.role === 'user');
+      }
+
+      if (!targetUser) return;
+
+      await state.db.truncateMessagesAfter(state.activeConversationId, targetUser.id);
+      await generateAssistantReply(conv);
     },
 
     importLocalGgufFromPicker: async () => {

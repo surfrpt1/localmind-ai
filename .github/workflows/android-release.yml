@@ -22,6 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
+          cache: 'npm'
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -36,7 +37,7 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "ndk;27.1.12297006" "platforms;android-36" "build-tools;36.0.0"
       - name: Install npm dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci
       - name: Ensure debug keystore exists
         run: |
           if [ ! -f android/app/debug.keystore ]; then

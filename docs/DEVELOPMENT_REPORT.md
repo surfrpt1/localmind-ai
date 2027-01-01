@@ -31,3 +31,118 @@ Generated: 2026-12-27
 - Physical ARM64 Android smartphone/tablet CPU NEON and Adreno 700+ OpenCL runtime verification.
 - On-device measured `llama.cpp` prompt-prefill and token-generation benchmarks.
 - Live SQLite persistence across real iOS/Android cold app kills and restarts.
+
+---
+
+# Milestone 8 — Stage 8A: Mobile-First UI Redesign
+
+Completed: 2026-12-28
+
+## Stage 8A Completed Features
+
+- **Mobile-First Navigation (`src/navigation/RootNavigator.tsx`)**:
+  - Default entry screen is now **Chat** rather than a desktop-style overview dashboard.
+  - **Phones**: Uncluttered 4-tab bottom navigation (`Chat`, `Models`, `Bench`, `Settings`) with active pill indicators; Device & Hardware Overview (`HomeScreen`) remains one tap away inside the slide-out Conversation Drawer.
+  - **Tablets (iPad Air 5 & larger)**: Compact left navigation rail with all 5 destinations (`Chat`, `Models`, `Device`, `Bench`, `Settings`) across portrait and landscape orientations.
+- **Slide-Out & Docked Conversation History Drawer (`src/components/ConversationDrawer.tsx`)**:
+  - Phones and portrait tablets open a slide-out modal drawer with backdrop dismiss, safe-area handling, `+ New Conversation`, conversation history filtering (when 3+ chats exist), delete actions, loaded-model status card, and Device Overview link.
+  - Landscape tablets dock the sidebar inline with a header collapse/expand toggle.
+- **Redesigned Chat Interface (`src/screens/ChatScreen.tsx`, `src/components/MarkdownRenderer.tsx`, `src/components/markdownParser.ts`)**:
+  - Distinct user vs. assistant chat bubbles with comfortable reading width, live streaming indicator with measured `tok/s`, auto-scroll, `keyboardDismissMode="on-drag"`, and keyboard-avoidance offsets.
+  - Rich Markdown renderer supporting `#`–`###` headings, bullet & numbered lists, blockquotes, **bold**, *italic*, `` `inline code` ``, streaming-safe fenced code blocks, horizontal scroll for wide code lines, and `Copy` / `Copy Code` confirmation feedback.
+  - Working Stop Generation, Edit & Regenerate (user messages), Regenerate (assistant messages), Copy message, dismissible error bar, model loading progress strip, and welcoming Empty Conversation state with starter prompts / Load Model CTA.
+- **Flexible Mobile-First Composer (`src/components/ChatComposer.tsx`)**:
+  - Multiline auto-growing input, clear Send/Update/Stop controls, editing banner with Cancel, and attachment preview/remove scaffolding (`ComposerAttachmentDraft`) ready for Stage 8B.
+  - Attachment `+` tray honestly labels upcoming modalities (`Photo / Camera — Stage 8B`, `Document — Stage 8B`, `Audio / Mic — Stage 8C`, `Video — Stage 8D`) as planned without pretending multimodal processing exists yet.
+- **Upgraded Model Selection & In-Chat Quick Switcher (`src/screens/ModelsScreen.tsx`, `src/components/ModelSwitcherModal.tsx`, `src/models/ModelCapabilities.ts`)**:
+  - Displays installed models with size, quantization, format (`GGUF v3`), honest capabilities (`Text`), theoretical estimated RAM, compatibility badge (`Compatible`, `Tight Headroom`, `Exceeds Safe RAM`), loaded-model status banner, and direct `Unload` and 1-tap `SAFE` / `BALANCED` / `PERF` switching directly from Chat or Models.
+- **Responsive Breakpoints (`src/theme/responsiveMetrics.ts`, `src/theme/useResponsiveLayout.ts`, `src/theme/tokens.ts`)**:
+  - Pure `computeResponsiveMetrics(width, height)` supporting `compact_phone` (<380px), `phone`, `tablet_portrait` (iPad Air 5 portrait), and `tablet_landscape` (iPad Air 5 landscape & larger tablets).
+
+## Files Changed in Stage 8A
+
+- Added: `src/components/ConversationDrawer.tsx`, `src/components/ChatComposer.tsx`, `src/components/ModelSwitcherModal.tsx`, `src/components/markdownParser.ts`, `src/models/ModelCapabilities.ts`, `src/theme/responsiveMetrics.ts`, `__tests__/stage8aUi.test.ts`
+- Modified: `src/navigation/RootNavigator.tsx`, `src/screens/ChatScreen.tsx`, `src/screens/ModelsScreen.tsx`, `src/components/MarkdownRenderer.tsx`, `src/theme/tokens.ts`, `src/theme/useResponsiveLayout.ts`, `src/types/ambient.d.ts`, `docs/DEVELOPMENT_REPORT.md`
+
+## New Dependencies
+
+- **None** (0 new npm or native dependencies added — preserves verified React Native `0.89.1` iOS and Android native build stability).
+
+## Verification Results (Stage 8A + Stabilization)
+
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci --verbose`: **PASS** — **11/11 test suites, 35/35 tests passing**:
+  - Milestone 7 baseline (**9 suites, 25 tests**): `ggufParser` (4), `inferenceEngine` (2), `modelLibrary` (4), `deviceProfiler` (3), `modelOptimizer` (4), `benchmarkRunner` (1), `localDatabase` (1), `sqlitePersistence` (1), `milestone7Integration` (5).
+  - Stage 8A UI suite (**+1 suite, +4 tests**): `stage8aUi.test.ts` (responsive breakpoints, Markdown block/inline parsing + unclosed streaming fences, and honest model capability/compatibility metadata) — this brought the pre-stabilization report to 10/10 suites, 29/29 tests.
+  - Stage 8A stabilization regression suite (**+1 suite, +6 tests**): `messageRegeneration.test.ts` (latest response regeneration, older turn regeneration, edit-and-regenerate without duplication, repeated regeneration duplicate prevention, partial/empty cancellation, and failure recovery).
+- **GitHub Actions CI (`db16c052ad9e53c5d5db8470e7b63ed50cbbb704` on PR #1)**:
+  - `CI — Typecheck & Tests` (`on: push`, run #50): **PASS**.
+  - `CI — Typecheck & Tests` (`on: pull_request`, run #51): **PASS**.
+  - Prior `fccd2b4` runs: `on: push` (run `52500542789`, 34s) **PASS**, `on: pull_request` (run `52500551301`) **PASS**.
+- **iOS Build Validation (PR #1)**:
+  - `iOS Build Validation (macOS Runner)` run #21 (`db16c052ad9e53c5d5db8470e7b63ed50cbbb704`): **PASS**.
+  - Prior run #20 (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e`, run `52500551266`): **PASS** (`ios-simulator-build` 5m 55s, total 12m 1s; includes XcodeGen, JS bundling, CocoaPods, and unsigned Simulator build).
+- **Android Debug APK (`android-release.yml`, `build_type=debug`)**:
+  - Run #10 (`adbd3f046c04051ffafdbb1ab769aca6d3ed0dfb`, prior to app icon commit): **PASS** (28m 14s, Gradle 9.4.1 `assembleDebug`); artifact `localmind-ai-android-apk` uploaded (`https://github.com/surfrpt1/localmind-ai/actions/runs/52493712208/artifacts/18135880336`).
+  - Run #11 (`fccd2b40d1e40e9fe4652b2fc643c536fda7980e`, includes app icon): **PASS** (`https://github.com/surfrpt1/localmind-ai/actions/runs/52703045322`); artifact `localmind-ai-android-apk` uploaded successfully.
+
+## Known Limitations & Physical-Device Testing Status (Stage 8A)
+
+- **Physical-Device Status**: Milestone 7 + native GGUF import (`loadLlamaModelInfo`) + FP16 KV cache loading were verified by the user on a physical **iPad Air 5 (Apple M1, 8 GB RAM)**; the **Stage 8A UI redesign itself has not yet been visually tested on physical iPadOS or Android hardware**.
+- **Multimodal Attachments**: Intentionally **not active** in Stage 8A (drawer/composer tray explicitly marks Images & Documents as Stage 8B, Audio as Stage 8C, Video as Stage 8D).
+- **Remaining Work**: Stages **8B** (Images + Vision `mmproj` + Local Document/RAG), **8C** (Reasoning Controls + Local ASR/TTS), **8D** (Local Video Frame Understanding), **8E** (Local Image/Audio/Video Generation Research & Engines), and **8F** (Integration, Optimization & Physical Device Testing).
+
+---
+
+# Stage 8A — Physical iPad Air 5 Chat Rendering & Thinking Separation Fixes
+
+Completed: 2026-12-30
+
+## Root Causes Identified
+- **Thinking/reply concatenation**: `llama.rn@0.13.1` exposes structured `TokenData.content` alongside `TokenData.reasoning_content` and raw `TokenData.accumulated_text`. Previously `LlamaRnEngine.ts` ignored `tokenData.content` and forwarded raw `tokenData.accumulated_text` into `useAppStore.streamingText`, causing `<think>...</think>` blocks and final answers to render together. `ChatScreen.tsx` also lacked a separate collapsible reasoning section.
+- **Message action overlap & dense spacing**: `msgActions` (`Copy`, `Edit`, `Regenerate`) sat directly beneath selectable Markdown text with only `marginTop: 8` and no divider/minimum height. `parseInlineSegments` did not parse nested bold/italic/inline-code tokens, and fenced code `ScrollView` lacked `nestedScrollEnabled` / visible horizontal indicator.
+
+## Changes Implemented
+- Added `src/inference/reasoningParser.ts` (handles structured `llama.rn` `content`/`reasoning_content`, literal `<think>...</think>` blocks, multiple blocks, unclosed streaming blocks, and partial tags split across token boundaries).
+- Added `src/components/ThinkingSection.tsx` (collapsible, default-collapsed `Thinking` card rendered strictly when the model provides reasoning content).
+- Updated `src/inference/InferenceEngine.ts` (optional `isThinking?: boolean` on `StreamTokenEvent`), `src/inference/LlamaRnEngine.ts` (structured channel separation + fallback stripping), and `src/state/useAppStore.ts` (`streamingReasoning`, `isStreamingThinking`, clean interruption/persistence without leaking `<think>` tags).
+- Upgraded `src/components/markdownParser.ts` and `src/components/MarkdownRenderer.tsx` (nested inline bold/italic/code, `***` delimiter handling, improved block spacing, smooth horizontal code scrolling on iPad).
+- Updated `src/screens/ChatScreen.tsx` (collapsible `ThinkingSection`, separated generating indicator from answer body, dedicated `msgActions` bar with top divider and touch targets, `onContentSizeChange` scroll anchoring) and `src/components/ChatComposer.tsx` (refined multiline height & touch targets).
+- Added `__tests__/thinkingAndStreaming.test.ts` (10 regression tests).
+
+## Verification Results
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci --verbose`: **PASS** — **12/12 test suites, 45/45 tests passing** (10 new tests in `thinkingAndStreaming.test.ts` + all 11 prior suites / 35 tests).
+- **Physical-Device Re-test Status**: Not yet re-tested on physical iPad Air 5 with a newly built IPA containing these fixes.
+
+---
+
+# Stage 8A — Physical iPad Air 5 Layout Unification & Reasoning Privacy Refinement
+
+Completed: 2026-12-31
+
+## Root Causes Identified
+- **Uncontained long assistant response & centered short bubbles**: `FlatList`'s `contentContainerStyle` set `alignItems: 'center'`, causing short `FlatList` cells to shrink-wrap and float in the center of the viewport while the long streaming response in `ListFooterComponent` expanded edge-to-edge past the horizontal padding without matching the completed card framing.
+- **Oversized landscape conversation drawer**: On an `1180x820` iPad Air 5 landscape screen, the docked `290px` sidebar plus the `82px` navigation rail consumed `372px` (~32% of screen width), unnecessarily narrowing the chat pane. The docked drawer also lacked its own collapse button.
+- **Hidden reasoning visibility**: `ThinkingSection.tsx` previously allowed expanding and reading hidden model reasoning text in the transcript.
+- **Unconditional streaming auto-scroll**: `onContentSizeChange` scrolled to the bottom on every token even when the user scrolled up to read earlier messages.
+
+## Changes Implemented
+- **`src/screens/ChatScreen.tsx`**:
+  - Unified completed and streaming assistant messages into a single shared `renderAssistantCard` helper with identical rounded card container, borders, padding, typography, metadata header, and full-width alignment inside centered `messageSlot` wrappers.
+  - Removed `alignItems: 'center'` from `FlatList` `contentContainerStyle`, added `paddingTop: 16`, `paddingBottom: 24`, and `minWidth: 0` on `chatPane`.
+  - Kept `Copy` and `Regenerate` controls strictly on completed assistant messages (hidden while streaming).
+  - Added `SCROLL_NEAR_BOTTOM_THRESHOLD` (`120px`) + `onScroll` tracking (`isNearBottomRef`) so streaming auto-scroll only engages when near the bottom.
+  - Removed rendering of private `reasoningContent` / `streamingReasoning` text; streaming header shows only generic status (`Thinking…` or `Generating…`) plus optional live `tok/s`.
+- **`src/components/ThinkingSection.tsx`**: Converted to a privacy-safe, non-expandable `Thinking…` status pill rendered strictly while active reasoning is streaming (`null` once completed).
+- **`src/theme/responsiveMetrics.ts` & `src/components/ConversationDrawer.tsx`**:
+  - Reduced docked landscape drawer width (`244px` on `1180px` iPad Air 5 landscape, `260px` on `>=1280px`, `224px` on `<1024px`) and tightened overlay modal width (`min(280px, 78%)`).
+  - Added `flexShrink: 0` to the docked drawer container and a direct collapse (`‹`) button in the docked drawer header alongside the header hamburger toggle.
+  - Increased tablet horizontal chat padding (`24px`) and `contentMaxWidth` (`860px`).
+- **`src/components/ChatComposer.tsx`**: Matched horizontal padding with the message list (`horizontalPadding`), added `flexShrink: 0`, and kept `paddingTop: 10, paddingBottom: 12` for comfortable spacing above the composer.
+- **`__tests__/chatLayoutAndPrivacy.test.ts`**: Added 8 regression tests covering responsive drawer width, horizontal padding, unified card layout, no actions while streaming, near-bottom scroll guard, reasoning privacy, drawer collapse/expand controls, composer padding/multiline, and long Markdown parsing.
+
+## Verification Results
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci`: **PASS** — **13/13 test suites, 53/53 tests passing** (`5.772 s`).
+- **Physical-Device Re-test Status**: Not yet verified on physical iPad Air 5 — requires building, sideloading, and testing a fresh Release `iphoneos` IPA containing these changes.
