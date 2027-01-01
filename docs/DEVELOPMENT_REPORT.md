@@ -168,12 +168,12 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 ## Scope & Implemented Features
 - **Image Attachment Workflow (`src/models/VisionSupport.ts`, `src/models/NativeModelTransfer.ts`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`)**:
   - Enabled local photo library / file picker selection (no camera capture, no external uploads, no base64 in Zustand or SQLite).
-  - Enforced conservative mobile limits: `MAX_IMAGES_PER_MESSAGE = 1`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, supported formats (`JPG`, `JPEG`, `PNG`, `WEBP`, `GIF`, `HEIC`, `BMP`).
+  - Enforced conservative mobile limits: `MAX_IMAGES_PER_MESSAGE = 1`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, supported formats (`JPG`, `JPEG`, `PNG`, `BMP`, `GIF`; `WEBP` and `HEIC` explicitly rejected because they are not in `llama.rn@0.13.1`'s documented multimodal format list).
   - Added preview thumbnail, filename, size, and remove button before send; missing-file fallback (`Image unavailable`) on rendered user messages.
   - Honest composer tray labels keep upcoming stages distinct (`Document — Stage 8B-2`, `Audio / Mic — Stage 8C`, `Video — Stage 8D`).
 - **Model & `.mmproj` Projector Pairing (`src/models/VisionSupport.ts`, `src/models/ModelCapabilities.ts`)**:
   - Added `InstalledProjector` metadata linked via `InstalledModel.mmproj`.
-  - Conservative `checkProjectorCompatibility()` requires exact Hugging Face repo match or shared normalized model family token(s) for local imports.
+  - Strict `checkProjectorCompatibility()` prefers exact Hugging Face repo match; for local imports without repo metadata, requires either an exact normalized model stem or at least 2 specific non-generic shared model identifiers (generic architecture words like `qwen`, `llama`, or `vision` alone are rejected).
   - Honest capability reporting: advertises `['Text', 'Vision']` strictly when a projector is attached AND initialized in the active session (`['Text']` otherwise).
 - **Multimodal Inference & Memory Safety (`src/inference/InferenceEngine.ts`, `src/inference/LlamaRnEngine.ts`, `src/state/useAppStore.ts`)**:
   - Extended `IInferenceEngine` and `LlamaRnEngine` with `initMultimodal`, `isMultimodalEnabled`, `getMultimodalSupport`, and `releaseMultimodal`.
@@ -191,8 +191,15 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 
 ## Automated Test & Lint Results (Local Sandbox)
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
-- `npm test -- --ci`: **PASS** — **14/14 test suites, 62/62 tests passing** (including 9 new tests in `__tests__/localVisionStage8b1.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
+- `npm test -- --ci`: **PASS** — **14/14 test suites, 66/66 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
 - `npm run lint`: **Not configured** (no ESLint configuration file exists in the repository).
+
+
+## Stage 8B-1 Native Vision Stabilization Fixes
+- **Context Shifting (`ctx_shift: false`)**: Text-only models retain their existing `ctxShift` setting from `ModelOptimizer`. Before calling `initMultimodal()`, `useAppStore.initializeVisionForLoadedModel()` checks `loadedModel.config.ctxShift`; if `true`, it safely stops generation, unloads the old context, and reloads the same model with `ctxShift: false` (updating store state) before initializing the projector. Repeated vision requests skip reloading when vision is already initialized on a `ctxShift: false` context. Failed reloads clear active model state and never claim vision is ready. `LlamaRnEngine.complete()` also guards against `mediaPaths` on a `ctxShift: true` context.
+- **Supported Formats**: Restricted to `JPG`, `JPEG`, `PNG`, `BMP`, and `GIF` (`MAX_IMAGE_FILE_BYTES = 15 MiB`). `WEBP` and `HEIC`/`HEIF` are rejected with a clear user-facing message, and rejected copied files are cleaned up immediately.
+- **Media Path & Lifecycle Safety**: `normalizeLocalMediaPath()` strips `file://` and decodes URI components to match `llama.rn@0.13.1` path handling. `LlamaRnEngine.complete()` checks image file existence before marking `generating = true`, preventing stuck generation state. `deleteConversation()` only deletes local attachment files not referenced by any remaining conversation.
+- **Stricter Projector Pairing**: Local imports without `hfRepoId` require an exact normalized model identifier match or `>= 2` specific non-generic shared tokens.
 
 ## Out of Scope (Not Started)
 - Stage 8B-2 (Local documents & RAG), Stage 8C (Audio/ASR/TTS), Stage 8D (Video frame understanding), and Stage 8E (Generative media) remain explicitly out of scope.
