@@ -229,3 +229,18 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 - Single image per message (`MAX_IMAGES_PER_MESSAGE = 1`) for mobile memory safety.
 - `WEBP` and `HEIC`/`HEIF` are explicitly rejected (supported formats: `JPG`, `JPEG`, `PNG`, `BMP`, `GIF`).
 
+
+## Image Attachment Picker Split (`Photos` vs `Browse Files`)
+
+- **Problem**: The single `"Photo / Library"` button in `ChatComposer` opened the iPadOS Files document picker rather than the native Photos gallery.
+- **Changes**:
+  - Added `react-native-image-picker@8.3.0` (`package.json`, `package-lock.json`, ambient types in `src/types/ambient.d.ts`) to invoke native `PHPickerViewController` on iOS/iPadOS and the system photo picker on Android via `launchImageLibrary({ mediaType: 'photo', selectionLimit: 1, includeBase64: false, assetRepresentationMode: 'compatible', restrictMimeTypes: ['image/jpeg', 'image/png', 'image/bmp', 'image/gif'] })`.
+  - Added `NSPhotoLibraryUsageDescription` to `ios/LocalMindAI/Info.plist` scoping usage strictly to local on-device analysis of the user-selected photo.
+  - Added `pickImageFromLibrary()` to `DocumentPickerAdapter` / `NativeDocumentPickerAdapter` and exported `pickImageFromPhotoLibrary()` in `src/models/NativeModelTransfer.ts`. Retained `pickImageFile()` and `pickImageAttachment()` unchanged for `Browse Files`.
+  - Both paths share the exact same `validateImageAttachment()` rules (`JPG`/`JPEG`/`PNG`/`BMP`/`GIF`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, rejecting `WEBP`/`HEIC`), local app-storage copying (`localmind_attachments/`), cleanup of rejected copies, preview, removal, and inference lifecycle. User cancellations return `null` without error, and permission denials surface a clear message pointing users to Settings or `Browse Files`.
+  - Updated `src/components/ChatComposer.tsx` and `src/screens/ChatScreen.tsx` to expose two distinct, accessible buttons: **`🖼 Photos`** (`onPickFromPhotos` / `handlePickFromPhotos`) and **`📁 Browse Files`** (`onPickFromFiles` / `handlePickFromFiles`).
+- **Verification**:
+  - Added `__tests__/imagePickerSplit.test.ts` covering routing, cancellation, shared validation/rejection, `NativeDocumentPickerAdapter.pickImageFromLibrary()` options/permission/cleanup behavior, UI wiring, and `Info.plist`.
+  - `npm run typecheck`: **PASS** (0 errors).
+  - `npm test -- --ci`: **PASS** — **16/16 test suites, 88/88 tests passing**.
+  - **Physical-Device Status (Picker Split)**: Prior vision inference & `.mmproj` flow were physically verified on iPad Air 5; re-testing the new **`Photos`** and **`Browse Files`** buttons on iPad Air 5 is pending installation of the fresh IPA built from this commit.
