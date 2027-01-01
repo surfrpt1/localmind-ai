@@ -145,4 +145,60 @@ Completed: 2026-12-31
 ## Verification Results
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
 - `npm test -- --ci`: **PASS** — **13/13 test suites, 53/53 tests passing** (`5.772 s`).
-- **Physical-Device Re-test Status**: Not yet verified on physical iPad Air 5 — requires building, sideloading, and testing a fresh Release `iphoneos` IPA containing these changes.
+- **Physical-Device Re-test Status**: **COMPLETE** — Verified physically by the owner on **iPad Air 5 (Apple M1, 8 GB RAM)**.
+- **Merge Status**: PR #1 squash-merged into `main` on 2027-01-01 as `d8e48b925d86b103c20ce2a400bd4f73a1333443` (`feat: complete Stage 8A mobile UI stabilization`).
+
+---
+
+# Stage 8B-1 — Image Attachments & Local Vision Inference
+
+Completed (code & unit tests; pending CI/native build & physical iPad verification): 2027-01-01
+
+## Phase 0 API Audit (`llama.rn@0.13.1`, zero new dependencies)
+Verified directly against installed `node_modules/llama.rn/lib/typescript/index.d.ts` and `types.d.ts`:
+- `initMultimodal({ path, use_gpu?, image_min_tokens?, image_max_tokens? }): Promise<boolean>`
+- `isMultimodalEnabled(): Promise<boolean>`
+- `getMultimodalSupport(): Promise<{ vision: boolean; audio: boolean }>`
+- `releaseMultimodal(): Promise<void>`
+- `completion({ ..., media_paths?: string | string[] }, callback)`
+- `tokenize(text, { media_paths?: string[] })`
+- `ctx_shift?: boolean` in `ContextParams`
+- `@react-native-documents/picker@12.1.0` supports `types.images` (`public.image` on iOS, `image/*` on Android) with `keepLocalCopy({ destination: 'documentDirectory' })`.
+
+## Scope & Implemented Features
+- **Image Attachment Workflow (`src/models/VisionSupport.ts`, `src/models/NativeModelTransfer.ts`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`)**:
+  - Enabled local photo library / file picker selection (no camera capture, no external uploads, no base64 in Zustand or SQLite).
+  - Enforced conservative mobile limits: `MAX_IMAGES_PER_MESSAGE = 1`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, supported formats (`JPG`, `JPEG`, `PNG`, `WEBP`, `GIF`, `HEIC`, `BMP`).
+  - Added preview thumbnail, filename, size, and remove button before send; missing-file fallback (`Image unavailable`) on rendered user messages.
+  - Honest composer tray labels keep upcoming stages distinct (`Document — Stage 8B-2`, `Audio / Mic — Stage 8C`, `Video — Stage 8D`).
+- **Model & `.mmproj` Projector Pairing (`src/models/VisionSupport.ts`, `src/models/ModelCapabilities.ts`)**:
+  - Added `InstalledProjector` metadata linked via `InstalledModel.mmproj`.
+  - Conservative `checkProjectorCompatibility()` requires exact Hugging Face repo match or shared normalized model family token(s) for local imports.
+  - Honest capability reporting: advertises `['Text', 'Vision']` strictly when a projector is attached AND initialized in the active session (`['Text']` otherwise).
+- **Multimodal Inference & Memory Safety (`src/inference/InferenceEngine.ts`, `src/inference/LlamaRnEngine.ts`, `src/state/useAppStore.ts`)**:
+  - Extended `IInferenceEngine` and `LlamaRnEngine` with `initMultimodal`, `isMultimodalEnabled`, `getMultimodalSupport`, and `releaseMultimodal`.
+  - `media_paths` is passed to `llama.rn` strictly when non-empty, preserving text-only inference unchanged.
+  - Added `safeReleaseMultimodal()` cleanup on unload, dispose, error recovery, and failed/non-vision init.
+  - Conservative iPad Air 5 (8 GB) memory check via `estimateVisionOverheadBytes()` (`1.15 * projectorSize + 160 MiB` working buffer) and `canFitVisionOverhead()`.
+  - Default image token bounds: `image_min_tokens = 128`, `image_max_tokens = 512`.
+- **Persistence Migration (`src/storage/OpSqlitePersistence.ts`, `src/types/ambient.d.ts`)**:
+  - Bumped `CURRENT_SCHEMA_VERSION` from `2` to `3` with non-destructive `ALTER TABLE messages ADD COLUMN attachments_json TEXT;` and `ALTER TABLE installed_models ADD COLUMN mmproj_json TEXT;`.
+  - Updated `src/types/ambient.d.ts` shims to match verified `llama.rn@0.13.1`, `@react-native-documents/picker@12.1.0`, and React Native `Image` exports.
+
+## Files Added / Modified in Stage 8B-1
+- Added: `src/models/VisionSupport.ts`, `__tests__/localVisionStage8b1.test.ts`
+- Modified: `src/types/index.ts`, `src/types/ambient.d.ts`, `src/models/ModelCapabilities.ts`, `src/models/NativeModelTransfer.ts`, `src/storage/OpSqlitePersistence.ts`, `src/inference/InferenceEngine.ts`, `src/inference/LlamaRnEngine.ts`, `src/state/useAppStore.ts`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`, `__tests__/chatLayoutAndPrivacy.test.ts`, `docs/DEVELOPMENT_REPORT.md`, `docs/ARCHITECTURE.md`
+
+## Automated Test & Lint Results (Local Sandbox)
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci`: **PASS** — **14/14 test suites, 62/62 tests passing** (including 9 new tests in `__tests__/localVisionStage8b1.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
+- `npm run lint`: **Not configured** (no ESLint configuration file exists in the repository).
+
+## Out of Scope (Not Started)
+- Stage 8B-2 (Local documents & RAG), Stage 8C (Audio/ASR/TTS), Stage 8D (Video frame understanding), and Stage 8E (Generative media) remain explicitly out of scope.
+
+## Known Limitations & Next Physical-Device Checks
+- Physical iPad Air 5 (Apple M1, 8 GB RAM) vision inference with a real GGUF vision model + matching `mmproj` file has **not yet been verified** on device.
+- Camera capture is intentionally omitted in Stage 8B-1 (photo library / file picker only).
+- Single image per message (`MAX_IMAGES_PER_MESSAGE = 1`) for mobile memory safety.
+
