@@ -218,11 +218,14 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
 - Formatted the latest user message's `content` as OpenAI-style multimodal parts (`[{ type: 'image_url', image_url: { url } }, { type: 'text', text }]`) in `LlamaRnEngine.complete()` whenever `mediaPaths.length > 0` so `llama.rn@0.13.1` injects `RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER`.
 
 ## Physical-Device Verification Status (Stage 8B-1)
-- **Status: COMPLETE** — The owner installed the latest unsigned iOS IPA from `feat/stage-8b1-local-vision` on an **iPad Air 5 (Apple M1, 8 GB RAM)** and verified the full local vision workflow using a real GGUF vision model and its matching `.mmproj` projector:
-  - Importing the vision GGUF and attaching its matching `.mmproj` via Model Library controls.
-  - Attaching a local image in Chat and viewing the thumbnail preview.
-  - Automatic context reload with `ctxShift: false` and multimodal projector initialization.
-  - Local on-device vision inference streaming cleanly with no external uploads.
+- **iPad Status: COMPLETE** — The owner installed the latest unsigned iOS IPA from `feat/stage-8b1-local-vision` on **iPad** and confirmed all Stage 8B-1 workflows working:
+  - **`Photos`** picker (native photo gallery selection).
+  - **`Browse Files`** picker (native Files document picker selection).
+  - Image attachment and thumbnail preview.
+  - Image removal before sending.
+  - Local vision inference using a compatible GGUF vision model and matching `.mmproj` projector (including automatic `ctxShift: false` reload and multimodal initialization).
+  - Existing chat functionality.
+- **Android Status**: Physical Android device testing has **not** been performed.
 
 ## Known Limitations
 - Camera capture is intentionally omitted in Stage 8B-1 (photo library / file picker only).
@@ -243,4 +246,4 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
   - Added `__tests__/imagePickerSplit.test.ts` covering routing, cancellation, shared validation/rejection, `NativeDocumentPickerAdapter.pickImageFromLibrary()` options/permission/cleanup behavior, UI wiring, and `Info.plist`.
   - `npm run typecheck`: **PASS** (0 errors).
   - `npm test -- --ci`: **PASS** — **16/16 test suites, 88/88 tests passing**.
-  - **Physical-Device Status (Picker Split)**: Prior vision inference & `.mmproj` flow were physically verified on iPad Air 5; re-testing the new **`Photos`** and **`Browse Files`** buttons on iPad Air 5 is pending installation of the fresh IPA built from this commit.
+  - **Physical-Device Status (Picker Split)**: **COMPLETE on iPad** — Owner installed the latest build and confirmed **`Photos`** picker, **`Browse Files`** picker, image attachment and preview, image removal, local vision inference (compatible vision model + `.mmproj`), and existing chat functionality all work. Android physical device testing has **not** been performed.
