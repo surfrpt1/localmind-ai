@@ -412,3 +412,30 @@ export interface AppSettings {
   keepScreenAwakeDuringInference: boolean;
   advancedOverrides: Partial<InferenceConfig>;
 }
+
+// Stage 8B-2 Milestone 1: Local Documents (metadata & conversation links only)
+export type DocumentFormat = 'pdf' | 'docx' | 'txt' | 'md' | 'csv' | 'json';
+
+export type DocumentImportStatus = 'imported' | 'failed';
+
+export interface LocalDocument {
+  id: string;
+  title: string;
+  fileName: string;
+  format: DocumentFormat;
+  extension: string;
+  mimeType: string;
+  filePath: string;
+  fileSizeBytes: number;
+  sha256: string;
+  status: DocumentImportStatus;
+  errorMessage?: string;
+  importedAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationDocumentLink {
+  conversationId: string;
+  documentId: string;
+  attachedAt: string;
+}

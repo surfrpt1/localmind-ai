@@ -1,3 +1,21 @@
+const mockLaunchImageLibrary = jest.fn();
+const mockRnfs = {
+  DocumentDirectoryPath: '/mock/docs',
+  exists: jest.fn(),
+  mkdir: jest.fn(),
+  copyFile: jest.fn(),
+  stat: jest.fn(),
+  unlink: jest.fn(),
+};
+
+jest.mock(
+  'react-native-image-picker',
+  () => ({
+    launchImageLibrary: (...args: unknown[]) => mockLaunchImageLibrary(...args),
+  }),
+);
+jest.mock('react-native-fs', () => mockRnfs);
+
 import fs from 'fs';
 import path from 'path';
 import {
@@ -133,29 +151,16 @@ describe('Image picker split: Photos vs Browse Files', () => {
   });
 
   describe('NativeDocumentPickerAdapter.pickImageFromLibrary', () => {
-    const launchImageLibraryMock = jest.fn();
-    const rnfsMock = {
-      DocumentDirectoryPath: '/mock/docs',
-      exists: jest.fn(),
-      mkdir: jest.fn(),
-      copyFile: jest.fn(),
-      stat: jest.fn(),
-      unlink: jest.fn(),
-    };
+    const launchImageLibraryMock = mockLaunchImageLibrary;
+    const rnfsMock = mockRnfs;
 
     beforeEach(() => {
-      jest.resetModules();
       launchImageLibraryMock.mockReset();
       rnfsMock.exists.mockReset().mockResolvedValue(true);
       rnfsMock.mkdir.mockReset().mockResolvedValue(undefined);
       rnfsMock.copyFile.mockReset().mockResolvedValue(undefined);
       rnfsMock.stat.mockReset().mockResolvedValue({ size: '12345' });
       rnfsMock.unlink.mockReset().mockResolvedValue(undefined);
-
-      jest.doMock('react-native-image-picker', () => ({
-        launchImageLibrary: launchImageLibraryMock,
-      }), { virtual: true });
-      jest.doMock('react-native-fs', () => rnfsMock, { virtual: true });
     });
 
     it('launches native photo picker with compatible mode, single selection, and no base64', async () => {

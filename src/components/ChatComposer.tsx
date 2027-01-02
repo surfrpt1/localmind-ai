@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { formatBytes, ThemePalette } from '../theme/tokens';
-import { ImageAttachment } from '../types';
+import { ImageAttachment, LocalDocument } from '../types';
 
 export type AttachmentKind = 'image' | 'document' | 'audio' | 'video';
 
@@ -37,6 +37,9 @@ export interface ChatComposerProps {
   onPickFromFiles?: () => void;
   onPickImage?: () => void;
   onRemoveAttachment?: (id: string) => void;
+  attachedDocuments?: LocalDocument[];
+  onOpenDocuments?: () => void;
+  onDetachDocument?: (documentId: string) => void;
   theme: ThemePalette;
   maxWidth: number;
   horizontalPadding?: number;
@@ -48,7 +51,6 @@ const PLANNED_MODALITIES: Array<{
   stage: string;
   detail: string;
 }> = [
-  { kind: 'document', label: 'Document', stage: 'Stage 8B-2', detail: 'PDF, TXT, MD, DOCX, CSV, JSON' },
   { kind: 'audio', label: 'Audio / Mic', stage: 'Stage 8C', detail: 'Local ASR transcription' },
   { kind: 'video', label: 'Video', stage: 'Stage 8D', detail: 'Local frame extraction' },
 ];
@@ -82,6 +84,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onPickFromFiles,
   onPickImage,
   onRemoveAttachment,
+  attachedDocuments = [],
+  onOpenDocuments,
+  onDetachDocument,
   theme,
   maxWidth,
   horizontalPadding = 16,
@@ -160,6 +165,51 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                     onPress={() => onRemoveAttachment(att.id)}
                     accessibilityRole="button"
                     accessibilityLabel={`Remove attachment ${att.name}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={styles.removeBtn}
+                  >
+                    <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 12 }}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+
+        {attachedDocuments.length > 0 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.previewStrip}
+            contentContainerStyle={styles.previewContent}
+          >
+            {attachedDocuments.map((doc) => (
+              <View
+                key={doc.id}
+                style={[
+                  styles.attachmentChip,
+                  { backgroundColor: theme.surfaceElevated, borderColor: theme.border },
+                ]}
+              >
+                <View style={styles.attachmentMeta}>
+                  <Text style={[styles.attachmentKind, { color: theme.accent }]}>
+                    {doc.format.toUpperCase()} • STORED
+                  </Text>
+                  <Text
+                    style={[styles.attachmentName, { color: theme.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {doc.fileName}
+                  </Text>
+                  <Text style={[styles.attachmentSize, { color: theme.textMuted }]}>
+                    {formatBytes(doc.fileSizeBytes)}
+                  </Text>
+                </View>
+                {onDetachDocument && (
+                  <TouchableOpacity
+                    onPress={() => onDetachDocument(doc.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Detach document ${doc.fileName}`}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     style={styles.removeBtn}
                   >
@@ -272,6 +322,53 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 </View>
                 <Text style={[styles.trayItemDetail, { color: theme.textMuted }]}>
                   {hasProjector ? 'Open Files (JPG/PNG/BMP/GIF, max 15 MB)' : imageDetailLabel}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => {
+                  setTrayOpen(false);
+                  onOpenDocuments?.();
+                }}
+                disabled={!onOpenDocuments}
+                accessibilityRole="button"
+                accessibilityLabel="Documents — manage and attach local files"
+                style={[
+                  styles.trayItem,
+                  styles.trayItemActive,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: attachedDocuments.length > 0 ? theme.accent : theme.border,
+                  },
+                ]}
+              >
+                <View style={styles.trayItemTop}>
+                  <Text style={[styles.trayItemLabel, { color: theme.textPrimary }]}>
+                    📄 Documents
+                  </Text>
+                  <View
+                    style={[
+                      styles.stageBadge,
+                      {
+                        backgroundColor:
+                          attachedDocuments.length > 0 ? theme.accentSoft : theme.surfaceElevated,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.stageBadgeText,
+                        { color: attachedDocuments.length > 0 ? theme.accent : theme.textMuted },
+                      ]}
+                    >
+                      {attachedDocuments.length > 0
+                        ? `${attachedDocuments.length} attached`
+                        : 'Files only'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.trayItemDetail, { color: theme.textMuted }]}>
+                  PDF, DOCX, TXT, MD, CSV, JSON (local storage)
                 </Text>
               </TouchableOpacity>
 

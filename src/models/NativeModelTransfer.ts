@@ -190,11 +190,19 @@ export class RnfsDownloadTransport implements DownloadTransport {
   }
 }
 
+export interface PickedDocumentFile {
+  localPath: string;
+  fileName: string;
+  mimeType: string | null;
+  sizeBytes: number | null;
+}
+
 export interface DocumentPickerAdapter {
   pickGgufFile(): Promise<{ localPath: string; fileName: string } | null>;
   pickMmprojFile?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
   pickImageFile?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
   pickImageFromLibrary?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
+  pickDocumentFiles?(): Promise<PickedDocumentFile[]>;
 }
 
 /**
@@ -445,6 +453,54 @@ export class NativeDocumentPickerAdapter implements DocumentPickerAdapter {
     }
 
     return { localPath, fileName: rawName, sizeBytes };
+  }
+
+  async pickDocumentFiles(): Promise<PickedDocumentFile[]> {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
+    try {
+      const results = await picker.pick({
+        mode: 'import',
+        type: [picker.types.allFiles],
+        allowMultiSelection: true,
+      });
+
+      if (!results || results.length === 0) {
+        return [];
+      }
+
+      const filesToCopy = results.map((picked, index) => ({
+        uri: picked.uri,
+        fileName: extractPickedFilename(picked, `document-${Date.now()}-${index}`),
+      }));
+
+      const copiedList = await picker.keepLocalCopy({
+        files: filesToCopy,
+        destination: 'documentDirectory',
+      });
+
+      const out: PickedDocumentFile[] = [];
+      for (let i = 0; i < copiedList.length; i += 1) {
+        const copied = copiedList[i];
+        const original = results[i];
+        if (!copied || copied.status !== 'success') {
+          const reason = copied && 'copyError' in copied ? copied.copyError : 'unknown error';
+          throw new Error(`Could not copy "${filesToCopy[i].fileName}": ${reason}`);
+        }
+        out.push({
+          localPath: normalizeLocalMediaPath(copied.localUri),
+          fileName: filesToCopy[i].fileName,
+          mimeType: original?.type ?? null,
+          sizeBytes: typeof original?.size === 'number' ? original.size : null,
+        });
+      }
+      return out;
+    } catch (err) {
+      if (this.isCancelError(err)) {
+        return [];
+      }
+      throw err;
+    }
   }
 }
 

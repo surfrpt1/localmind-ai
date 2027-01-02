@@ -1,5 +1,8 @@
 import { create } from 'zustand';
 import { BenchmarkRunner } from '../benchmark/BenchmarkRunner';
+import { DocumentImportService } from '../documents/DocumentImportService';
+import { DocumentRepository } from '../documents/DocumentRepository';
+import { DocumentStorage } from '../documents/DocumentStorage';
 import { DeviceProfiler } from '../hardware/DeviceProfiler';
 import { IInferenceEngine, LoadedModelState } from '../inference/InferenceEngine';
 import { LlamaRnEngine } from '../inference/LlamaRnEngine';
@@ -24,7 +27,7 @@ import {
 } from '../models/VisionSupport';
 import { ModelOptimizer } from '../optimization/ModelOptimizer';
 import { DEFAULT_APP_SETTINGS, LocalDatabase } from '../storage/LocalDatabase';
-import { createProductionPersistence } from '../storage/OpSqlitePersistence';
+import { OpSqlitePersistence } from '../storage/OpSqlitePersistence';
 import { SecureTokenStore } from '../storage/SecureTokenStore';
 import {
   AppSettings,
@@ -38,6 +41,7 @@ import {
   ImageAttachment,
   InferenceConfig,
   InstalledModel,
+  LocalDocument,
   InstalledProjector,
   OptimizationPlan,
   OptimizationTier,
@@ -60,6 +64,14 @@ export interface AppState {
   visionEnabled: boolean;
   visionStatus: VisionRuntimeStatus;
   pendingAttachments: ImageAttachment[];
+
+  // Stage 8B-2 Milestone 1 Local Document state (metadata & links only)
+  documents: LocalDocument[];
+  attachedDocumentIds: string[];
+  documentRefCounts: Record<string, number>;
+  isImportingDocuments: boolean;
+  documentError: string | null;
+  documentWarning: string | null;
 
   // Chat state
   conversations: Conversation[];
@@ -91,6 +103,9 @@ export interface AppState {
   modelLibrary: ModelLibrary;
   downloadManager: DownloadManager;
   documentPicker: DocumentPickerAdapter;
+  documentStorage: DocumentStorage;
+  documentRepository: DocumentRepository;
+  documentImportService: DocumentImportService;
 
   // Actions
   bootstrap: (profiler?: DeviceProfiler) => Promise<void>;
@@ -152,11 +167,27 @@ export interface AppState {
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   exportBackup: () => string;
   importBackup: (rawJson: string) => Promise<void>;
+  // Stage 8B-2 Milestone 1 document actions
+  refreshDocuments: () => Promise<void>;
+  importDocumentsFromPicker: () => Promise<void>;
+  attachDocumentToConversation: (documentId: string) => Promise<void>;
+  detachDocumentFromConversation: (documentId: string) => Promise<void>;
+  deleteDocument: (documentId: string) => Promise<{ deleted: boolean; reason?: string }>;
+  clearDocumentError: () => void;
+  clearDocumentWarning: () => void;
+
   clearError: () => void;
 }
 
+const defaultPersistence = new OpSqlitePersistence({ dbName: 'localmind.db' });
 const defaultEngine = new LlamaRnEngine();
-const defaultDb = new LocalDatabase(createProductionPersistence());
+const defaultDb = new LocalDatabase(defaultPersistence);
+const defaultDocumentStorage = new DocumentStorage();
+const defaultDocumentRepository = new DocumentRepository(defaultPersistence);
+const defaultDocumentImportService = new DocumentImportService(
+  defaultDocumentStorage,
+  defaultDocumentRepository,
+);
 const defaultOptimizer = new ModelOptimizer();
 const defaultTokenStore = new SecureTokenStore();
 const defaultModelLibrary = new ModelLibrary(new RnfsModelFileSystem());
@@ -178,6 +209,23 @@ function nextMessageTimestamp(): string {
   const now = Date.now();
   lastMessageTimestampMs = now > lastMessageTimestampMs ? now : lastMessageTimestampMs + 1;
   return new Date(lastMessageTimestampMs).toISOString();
+}
+
+let documentRefreshSeq = 0;
+
+function splitErrorAndCleanupWarning(message: string): {
+  error: string;
+  warning: string | null;
+} {
+  const match = message.match(/\s*\[Cleanup warning:\s*([^\]]+)\]\s*$/i);
+  if (!match) {
+    return { error: message, warning: null };
+  }
+  const primary = message.slice(0, match.index).trim();
+  return {
+    error: primary || message,
+    warning: match[1].trim(),
+  };
 }
 
 export const useAppStore = create<AppState>((set, get) => {
@@ -313,6 +361,12 @@ export const useAppStore = create<AppState>((set, get) => {
     visionEnabled: false,
     visionStatus: 'idle',
     pendingAttachments: [],
+    documents: [],
+    attachedDocumentIds: [],
+    documentRefCounts: {},
+    isImportingDocuments: false,
+    documentError: null,
+    documentWarning: null,
 
     conversations: [],
     activeConversationId: null,
@@ -340,6 +394,9 @@ export const useAppStore = create<AppState>((set, get) => {
     modelLibrary: defaultModelLibrary,
     downloadManager: defaultDownloadManager,
     documentPicker: defaultDocumentPicker,
+    documentStorage: defaultDocumentStorage,
+    documentRepository: defaultDocumentRepository,
+    documentImportService: defaultDocumentImportService,
 
     bootstrap: async (profiler) => {
       const { db, tokenStore, modelLibrary } = get();
@@ -362,6 +419,12 @@ export const useAppStore = create<AppState>((set, get) => {
         settings: db.getSettings(),
         hasHfToken: Boolean(token),
       });
+
+      try {
+        await get().refreshDocuments();
+      } catch {
+        // Non-fatal in headless test environments without native SQLite
+      }
 
       if (profiler) {
         await get().refreshDeviceProfile(profiler);
@@ -749,7 +812,10 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         activeConversationId: conversationId,
         messages: db.listMessages(conversationId),
+        documentError: null,
+        documentWarning: null,
       });
+      void get().refreshDocuments();
     },
 
     deleteConversation: async (conversationId) => {
@@ -764,6 +830,11 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       await db.deleteConversation(conversationId);
+      try {
+        await get().documentRepository.removeAllLinksForConversation(conversationId);
+      } catch {
+        // Non-fatal if document tables are unavailable in mock environments
+      }
       const remaining = db.listConversations();
 
       if (doomedPaths.size > 0) {
@@ -791,6 +862,11 @@ export const useAppStore = create<AppState>((set, get) => {
         activeConversationId: nextId,
         messages: nextId ? db.listMessages(nextId) : [],
       });
+      try {
+        await get().refreshDocuments();
+      } catch {
+        // Non-fatal in mock environments
+      }
     },
 
     updateConversationSettings: async (conversationId, patch) => {
@@ -1145,6 +1221,135 @@ export const useAppStore = create<AppState>((set, get) => {
         benchmarks: db.listBenchmarks(),
       });
     },
+
+    refreshDocuments: async () => {
+      const reqSeq = ++documentRefreshSeq;
+      const { documentRepository, activeConversationId } = get();
+      const [documents, refCounts, attached] = await Promise.all([
+        documentRepository.listDocuments(),
+        documentRepository.getReferenceCounts(),
+        activeConversationId
+          ? documentRepository.listDocumentsForConversation(activeConversationId)
+          : Promise.resolve([]),
+      ]);
+      if (reqSeq !== documentRefreshSeq || get().activeConversationId !== activeConversationId) {
+        return;
+      }
+      set({
+        documents,
+        documentRefCounts: refCounts,
+        attachedDocumentIds: attached.map((d) => d.id),
+      });
+    },
+
+    importDocumentsFromPicker: async () => {
+      if (get().isImportingDocuments) return;
+      const { documentImportService, documentPicker, activeConversationId } = get();
+      const initiatingConversationId = activeConversationId;
+      set({ isImportingDocuments: true, documentError: null, documentWarning: null });
+      try {
+        const result = await documentImportService.importFromPicker(documentPicker, {
+          attachToConversationId: initiatingConversationId ?? undefined,
+        });
+        await get().refreshDocuments();
+
+        if (get().activeConversationId !== initiatingConversationId) {
+          return;
+        }
+
+        const errorParts: string[] = [];
+        const warningParts: string[] = [];
+        for (const err of result.errors) {
+          const split = splitErrorAndCleanupWarning(err.message);
+          errorParts.push(`${err.fileName}: ${split.error}`);
+          if (split.warning) {
+            warningParts.push(`${err.fileName}: ${split.warning}`);
+          }
+        }
+        for (const warn of result.warnings ?? []) {
+          warningParts.push(`${warn.fileName}: ${warn.message}`);
+        }
+
+        if (errorParts.length > 0 || warningParts.length > 0) {
+          set({
+            documentError: errorParts.length > 0 ? errorParts.join(' • ') : null,
+            documentWarning: warningParts.length > 0 ? warningParts.join(' • ') : null,
+          });
+        }
+      } catch (err) {
+        if (get().activeConversationId === initiatingConversationId) {
+          const raw = err instanceof Error ? err.message : String(err);
+          const split = splitErrorAndCleanupWarning(raw);
+          set({
+            documentError: split.error,
+            documentWarning: split.warning,
+          });
+        }
+      } finally {
+        set({ isImportingDocuments: false });
+      }
+    },
+
+    attachDocumentToConversation: async (documentId) => {
+      const { documentRepository, activeConversationId } = get();
+      const initiatingConversationId = activeConversationId;
+      if (!initiatingConversationId) {
+        set({ documentError: 'Create or select a conversation before attaching a document.' });
+        return;
+      }
+      try {
+        await documentRepository.attachToConversation(initiatingConversationId, documentId);
+        await get().refreshDocuments();
+      } catch (err) {
+        if (get().activeConversationId === initiatingConversationId) {
+          set({ documentError: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    },
+
+    detachDocumentFromConversation: async (documentId) => {
+      const { documentRepository, activeConversationId } = get();
+      const initiatingConversationId = activeConversationId;
+      if (!initiatingConversationId) return;
+      try {
+        await documentRepository.detachFromConversation(initiatingConversationId, documentId);
+        await get().refreshDocuments();
+      } catch (err) {
+        if (get().activeConversationId === initiatingConversationId) {
+          set({ documentError: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    },
+
+    deleteDocument: async (documentId) => {
+      const { documentRepository, documentStorage, activeConversationId } = get();
+      const initiatingConversationId = activeConversationId;
+      try {
+        const outcome = await documentRepository.deleteDocumentSafely(documentId, documentStorage);
+        if (!outcome.deleted) {
+          if (get().activeConversationId === initiatingConversationId) {
+            set({ documentError: outcome.reason ?? 'Could not delete document.' });
+          }
+          return outcome;
+        }
+        await get().refreshDocuments();
+        if (get().activeConversationId === initiatingConversationId) {
+          const delWarning = (outcome as { warning?: string }).warning ?? null;
+          set({ documentError: null, documentWarning: delWarning });
+        }
+        return outcome;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (get().activeConversationId === initiatingConversationId) {
+          set({ documentError: message });
+        }
+        return { deleted: false, reason: message };
+      }
+    },
+
+    clearDocumentError: () => set({ documentError: null }),
+
+    clearDocumentWarning: () => set({ documentWarning: null }),
 
     clearError: () => set({ lastError: null }),
   };

@@ -247,3 +247,42 @@ Verified directly against installed `node_modules/llama.rn/lib/typescript/index.
   - `npm run typecheck`: **PASS** (0 errors).
   - `npm test -- --ci`: **PASS** — **16/16 test suites, 88/88 tests passing**.
   - **Physical-Device Status (Picker Split)**: **COMPLETE on iPad** — Owner installed the latest build and confirmed **`Photos`** picker, **`Browse Files`** picker, image attachment and preview, image removal, local vision inference (compatible vision model + `.mmproj`), and existing chat functionality all work. Android physical device testing has **not** been performed.
+
+---
+
+# Stage 8B-2 — Milestone 1: Document Import & Local File Management
+
+Implemented on branch `feat/stage-8b2-local-documents-rag` (PR #3 remains **Draft**): 2027-01-02
+
+## Scope Implemented (Milestone 1 ONLY)
+- **Document picker & import (`src/models/NativeModelTransfer.ts`, `src/documents/DocumentImportService.ts`)**:
+  - Added `PickedDocumentFile` and `NativeDocumentPickerAdapter.pickDocumentFiles()` using existing `@react-native-documents/picker@12.1.0` (`mode: 'import'`, `allowMultiSelection: true`, `keepLocalCopy` into `documentDirectory`).
+  - Handles cancellation cleanly (`[]`, no error), rejects invalid/unsupported files with clear errors, and never retains temporary picker URIs.
+- **Validation & path safety (`src/documents/DocumentValidation.ts`)**:
+  - Supported formats: **PDF**, **DOCX**, **TXT**, **MD** (`.md`/`.markdown`), **CSV**, **JSON** (`MAX_DOCUMENT_FILE_BYTES = 50 MiB`).
+  - Validates extension, reported MIME type, non-empty size, and lightweight magic-byte header checks (PDF `%PDF-`, DOCX ZIP `PK\x03\x04`, NUL-byte rejection for text formats) without loading full documents into JS memory.
+  - Sanitizes filenames to block path traversal and uses collision-safe stored names (`<docId>_<safeName>`).
+- **Persistent storage (`src/documents/DocumentStorage.ts`)**:
+  - Stores imported files under `DocumentDirectoryPath/localmind_documents/` using native `react-native-fs@2.20.0` copy, stat, 64-byte header read, and SHA-256 hashing.
+  - Deduplicates identical content by SHA-256 (reuses existing DB row, deletes extra copy) and cleans up copied files on any validation or SQLite write failure.
+- **SQLite migration `v4` (`src/storage/OpSqlitePersistence.ts`, `src/documents/DocumentRepository.ts`, `src/types/index.ts`)**:
+  - Bumped `CURRENT_SCHEMA_VERSION` from `3` to `4` (additive migration `add_rag_documents_and_conversation_links`).
+  - Added `rag_documents` (unique index on `sha256`) and `conversation_documents` (`PRIMARY KEY (conversation_id, document_id)` with `ON DELETE CASCADE` foreign keys). No chunk or embedding tables added in Milestone 1.
+  - Added `OpSqlitePersistence.execute()` pass-through method for relational SQL access.
+  - Enforces reference-counted deletion: documents still attached to any conversation cannot be deleted until detached; deleting a conversation removes only its `conversation_documents` links while preserving documents referenced by other conversations.
+- **Store & UI (`src/state/useAppStore.ts`, `src/components/DocumentManagerModal.tsx`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`)**:
+  - Added minimal Milestone 1 document slice to `useAppStore` (`documents`, `attachedDocumentIds`, `documentRefCounts`, `isImportingDocuments`, `documentError`) sharing one `OpSqlitePersistence` instance. Zero changes to chat/vision inference, model loading, KV cache, or image attachments.
+  - Replaced the static `Document` placeholder in `ChatComposer` with an active **`📄 Documents`** button opening `DocumentManagerModal` (import, format badge, size, SHA-256 prefix, ref count, attach/detach, error/retry, delete confirmation). `🖼 Photos`, `📁 Browse Files`, `Audio / Mic (Stage 8C)`, and `Video (Stage 8D)` remain intact.
+
+## Verification Results (Milestone 1)
+- **Failure-path, concurrency & warning-visibility hardening (post-review fixes)**:
+  - `OpSqlitePersistence` routes `ensureMigrated()`, `setItem()`, all non-read-only `execute()` statements, and `withTransaction()` through the single serialized `runExclusiveWrite()` queue, passing a scoped `tx` executor into `withTransaction((tx) => ...)` to prevent nested deadlocks and interleaved writes.
+  - `isReadOnlyQuery()` allows only single-statement `SELECT` queries and explicitly allowlisted read-only `PRAGMA` query forms (no `=`, no mutating/unknown parameterized forms, no multi-statement SQL).
+  - `DocumentImportService` tracks duplicate-copy unlink failures explicitly on both existing SHA-256 and concurrent `UNIQUE(sha256)` paths without deleting existing records or masking primary errors.
+  - `useAppStore` (`documentWarning`, `clearDocumentWarning`, `splitErrorAndCleanupWarning`) and `DocumentManagerModal` surface non-fatal cleanup warnings separately from errors using `theme.warning` / `theme.warningSoft`, with dismiss support and clearing on new imports and conversation switches.
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci --no-cache`: **PASS** — **17/17 test suites, 119/119 tests passing** (including failure-path rollback, concurrent write isolation, `setItem()`/PRAGMA serialization, duplicate cleanup tracking, warning propagation/dismissal, stale async conversation-switch status guards, and Stage 8B-1 image picker regression guards). Updated `__tests__/localVisionStage8b1.test.ts` schema assertions from `toBe(3)` to `toBeGreaterThanOrEqual(3)` / `toBe(CURRENT_SCHEMA_VERSION)` to accommodate additive `v4`.
+- **Platform verification status:** **Not yet physically tested on iPad or Android hardware** for Stage 8B-2 Milestone 1 document import UI/picker behavior (Android physical verification has not yet been performed).
+
+## Out of Scope / Not Implemented (Later Milestones)
+- Text extraction (PDF/DOCX/CSV/TXT/MD/JSON), OCR, chunking, `EmbeddingEngine`, embedding model downloads, vector storage, similarity/hybrid retrieval, RAG prompt construction, context injection, and source citations.

@@ -14,6 +14,7 @@ import {
 import { ChatComposer } from '../components/ChatComposer';
 import { ConversationDrawer } from '../components/ConversationDrawer';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { DocumentManagerModal } from '../components/DocumentManagerModal';
 import { ModelSwitcherModal } from '../components/ModelSwitcherModal';
 import { ThinkingSection } from '../components/ThinkingSection';
 import { pickImageAttachment, pickImageFromPhotoLibrary } from '../models/NativeModelTransfer';
@@ -66,6 +67,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [documentsModalOpen, setDocumentsModalOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [missingImageIds, setMissingImageIds] = useState<Record<string, boolean>>({});
 
@@ -89,10 +91,22 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const visionEnabled = useAppStore((s) => s.visionEnabled);
   const visionStatus = useAppStore((s) => s.visionStatus);
   const pendingAttachments = useAppStore((s) => s.pendingAttachments);
+  const documents = useAppStore((s) => s.documents);
+  const attachedDocumentIds = useAppStore((s) => s.attachedDocumentIds);
+  const documentRefCounts = useAppStore((s) => s.documentRefCounts);
+  const isImportingDocuments = useAppStore((s) => s.isImportingDocuments);
+  const documentError = useAppStore((s) => s.documentError);
   const documentPicker = useAppStore((s) => s.documentPicker);
 
   const createConversation = useAppStore((s) => s.createConversation);
   const selectConversation = useAppStore((s) => s.selectConversation);
+  const importDocumentsFromPicker = useAppStore((s) => s.importDocumentsFromPicker);
+  const attachDocumentToConversation = useAppStore((s) => s.attachDocumentToConversation);
+  const detachDocumentFromConversation = useAppStore((s) => s.detachDocumentFromConversation);
+  const deleteDocument = useAppStore((s) => s.deleteDocument);
+  const documentWarning = useAppStore((s) => s.documentWarning);
+  const clearDocumentError = useAppStore((s) => s.clearDocumentError);
+  const clearDocumentWarning = useAppStore((s) => s.clearDocumentWarning);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
   const loadModelWithTier = useAppStore((s) => s.loadModelWithTier);
   const unloadCurrentModel = useAppStore((s) => s.unloadCurrentModel);
@@ -705,11 +719,34 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
           onPickFromPhotos={handlePickFromPhotos}
           onPickFromFiles={handlePickFromFiles}
           onRemoveAttachment={removePendingAttachment}
+          attachedDocuments={documents.filter((d) => attachedDocumentIds.includes(d.id))}
+          onOpenDocuments={() => setDocumentsModalOpen(true)}
+          onDetachDocument={(docId) => void detachDocumentFromConversation(docId)}
           theme={theme}
           maxWidth={contentMaxWidth}
           horizontalPadding={horizontalPadding}
         />
       </KeyboardAvoidingView>
+
+      <DocumentManagerModal
+        visible={documentsModalOpen}
+        documents={documents}
+        attachedDocumentIds={attachedDocumentIds}
+        referenceCounts={documentRefCounts}
+        isImporting={isImportingDocuments}
+        error={documentError}
+        warning={documentWarning}
+        hasActiveConversation={Boolean(activeConversationId)}
+        theme={theme}
+        isTablet={isTablet}
+        onClose={() => setDocumentsModalOpen(false)}
+        onImport={() => void importDocumentsFromPicker()}
+        onAttach={(docId) => void attachDocumentToConversation(docId)}
+        onDetach={(docId) => void detachDocumentFromConversation(docId)}
+        onDelete={(docId) => void deleteDocument(docId)}
+        onDismissError={clearDocumentError}
+        onDismissWarning={clearDocumentWarning}
+      />
 
       <ModelSwitcherModal
         visible={modelModalOpen}

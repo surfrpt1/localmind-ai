@@ -21,6 +21,7 @@
     "test:coverage": "jest --coverage",
     "lint": "eslint src __tests__ --ext .ts,.tsx",
     "verify:env": "node scripts/verify-env.mjs",
+    "postinstall": "node scripts/patch-rnfs-ios.mjs",
     "android:debug": "cd android && ./gradlew assembleDebug",
     "android:release": "cd android && ./gradlew assembleRelease"
   },

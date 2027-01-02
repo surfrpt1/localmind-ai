@@ -7,7 +7,7 @@ export interface SqliteMigration {
   statements: string[];
 }
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export const LOCALMIND_MIGRATIONS: SqliteMigration[] = [
   {
@@ -102,6 +102,58 @@ export const LOCALMIND_MIGRATIONS: SqliteMigration[] = [
       `ALTER TABLE installed_models ADD COLUMN mmproj_json TEXT;`,
     ],
   },
+  {
+    version: 4,
+    name: 'add_rag_documents_and_conversation_links',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS rag_documents (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        format TEXT NOT NULL,
+        extension TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        file_size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error_message TEXT,
+        imported_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_rag_documents_sha256
+        ON rag_documents(sha256);`,
+      `CREATE TABLE IF NOT EXISTS conversation_documents (
+        conversation_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        attached_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, document_id),
+        FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+        FOREIGN KEY (document_id) REFERENCES rag_documents(id) ON DELETE CASCADE
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_conversation_documents_doc
+        ON conversation_documents(document_id);`,
+    ],
+  },
+  {
+    version: 5,
+    name: 'drop_legacy_conversation_fk_on_conversation_documents',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS conversation_documents_v5 (
+        conversation_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        attached_at TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, document_id),
+        FOREIGN KEY (document_id) REFERENCES rag_documents(id) ON DELETE CASCADE
+      );`,
+      `INSERT OR IGNORE INTO conversation_documents_v5 (conversation_id, document_id, attached_at)
+        SELECT conversation_id, document_id, attached_at FROM conversation_documents;`,
+      `DROP TABLE conversation_documents;`,
+      `ALTER TABLE conversation_documents_v5 RENAME TO conversation_documents;`,
+      `CREATE INDEX IF NOT EXISTS idx_conversation_documents_doc
+        ON conversation_documents(document_id);`,
+    ],
+  },
 ];
 
 export interface SqliteDriver {
@@ -117,6 +169,7 @@ export interface SqliteDriver {
 export class OpSqlitePersistence implements KeyValuePersistence {
   private driver: SqliteDriver | null;
   private migrated = false;
+  private txQueue: Promise<void> = Promise.resolve();
   private readonly dbName: string;
 
   constructor(options: { driver?: SqliteDriver; dbName?: string } = {}) {
@@ -141,41 +194,46 @@ export class OpSqlitePersistence implements KeyValuePersistence {
   }
 
   async ensureMigrated(): Promise<number> {
-    const driver = this.getDriver();
     if (this.migrated) {
       return this.getSchemaVersion();
     }
 
-    await driver.execute('PRAGMA foreign_keys = ON;');
-    await driver.execute(
-      `CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        applied_at TEXT NOT NULL
-      );`,
-    );
-
-    const existing = await driver.execute(
-      'SELECT MAX(version) AS current_version FROM schema_migrations;',
-    );
-    let currentVersion = Number(existing.rows[0]?.current_version ?? 0);
-
-    for (const migration of LOCALMIND_MIGRATIONS) {
-      if (migration.version <= currentVersion) {
-        continue;
+    return this.runExclusiveWrite(async () => {
+      if (this.migrated) {
+        return this.getSchemaVersion();
       }
-      for (const stmt of migration.statements) {
-        await driver.execute(stmt);
-      }
+      const driver = this.getDriver();
+      await driver.execute('PRAGMA foreign_keys = ON;');
       await driver.execute(
-        'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);',
-        [migration.version, migration.name, new Date().toISOString()],
+        `CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );`,
       );
-      currentVersion = migration.version;
-    }
 
-    this.migrated = true;
-    return currentVersion;
+      const existing = await driver.execute(
+        'SELECT MAX(version) AS current_version FROM schema_migrations;',
+      );
+      let currentVersion = Number(existing.rows[0]?.current_version ?? 0);
+
+      for (const migration of LOCALMIND_MIGRATIONS) {
+        if (migration.version <= currentVersion) {
+          continue;
+        }
+        for (const stmt of migration.statements) {
+          await driver.execute(stmt);
+        }
+        await driver.execute(
+          'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?);',
+          [migration.version, migration.name, new Date().toISOString()],
+        );
+        currentVersion = migration.version;
+      }
+
+      this.migrated = true;
+      return currentVersion;
+    });
   }
 
   async getSchemaVersion(): Promise<number> {
@@ -198,12 +256,131 @@ export class OpSqlitePersistence implements KeyValuePersistence {
 
   async setItem(key: string, value: string): Promise<void> {
     await this.ensureMigrated();
-    await this.getDriver().execute(
-      `INSERT INTO kv_store (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`,
-      [key, value, new Date().toISOString()],
+    await this.runExclusiveWrite(async () => {
+      await this.getDriver().execute(
+        `INSERT INTO kv_store (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`,
+        [key, value, new Date().toISOString()],
+      );
+    });
+  }
+
+  private static readonly READ_ONLY_NO_ARG_PRAGMAS = new Set([
+    'application_id',
+    'collation_list',
+    'compile_options',
+    'data_version',
+    'database_list',
+    'encoding',
+    'foreign_key_check',
+    'foreign_keys',
+    'freelist_count',
+    'integrity_check',
+    'journal_mode',
+    'page_count',
+    'page_size',
+    'quick_check',
+    'schema_version',
+    'synchronous',
+    'user_version',
+  ]);
+
+  private static readonly READ_ONLY_PARAM_PRAGMAS = new Set([
+    'foreign_key_check',
+    'foreign_key_list',
+    'index_info',
+    'index_list',
+    'index_xinfo',
+    'integrity_check',
+    'quick_check',
+    'table_info',
+    'table_xinfo',
+  ]);
+
+  private isReadOnlyQuery(query: string): boolean {
+    // Strip a single trailing semicolon so multi-statement SQL can never be classified read-only
+    const trimmed = query.trim().replace(/;\s*$/, '');
+    if (!trimmed || trimmed.includes(';')) {
+      return false;
+    }
+
+    if (/^SELECT\b/i.test(trimmed)) {
+      return true;
+    }
+
+    // Only allow explicit read-only PRAGMA forms; never treat assignment (`=`) or
+    // unknown/mutating parameterized PRAGMAs (e.g. `PRAGMA user_version(5)`) as read-only.
+    const noArgMatch = trimmed.match(
+      /^PRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*$/i,
     );
+    if (noArgMatch) {
+      return OpSqlitePersistence.READ_ONLY_NO_ARG_PRAGMAS.has(noArgMatch[1].toLowerCase());
+    }
+
+    const paramMatch = trimmed.match(
+      /^PRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*$/i,
+    );
+    if (paramMatch) {
+      return OpSqlitePersistence.READ_ONLY_PARAM_PRAGMAS.has(paramMatch[1].toLowerCase());
+    }
+
+    return false;
+  }
+
+  private async runExclusiveWrite<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.txQueue;
+    let release!: () => void;
+    this.txQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  async execute(
+    query: string,
+    params?: Scalar[],
+  ): Promise<{ rows: Array<Record<string, unknown>> }> {
+    await this.ensureMigrated();
+    if (this.isReadOnlyQuery(query)) {
+      return this.getDriver().execute(query, params);
+    }
+    return this.runExclusiveWrite(() => this.getDriver().execute(query, params));
+  }
+
+  async withTransaction<T>(
+    fn: (tx: {
+      execute(
+        query: string,
+        params?: Scalar[],
+      ): Promise<{ rows: Array<Record<string, unknown>> }>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    await this.ensureMigrated();
+    return this.runExclusiveWrite(async () => {
+      const driver = this.getDriver();
+      const txExecutor = {
+        execute: (query: string, params?: Scalar[]) => driver.execute(query, params),
+      };
+      await driver.execute('BEGIN IMMEDIATE;');
+      try {
+        const result = await fn(txExecutor);
+        await driver.execute('COMMIT;');
+        return result;
+      } catch (err) {
+        try {
+          await driver.execute('ROLLBACK;');
+        } catch {
+          // Preserve original error if rollback itself fails
+        }
+        throw err;
+      }
+    });
   }
 
   close(): void {

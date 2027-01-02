@@ -313,7 +313,7 @@ describe('Stage 8B-1 — Image Attachments & Local Vision', () => {
   });
 
   test('2. schema v3 migration & metadata-only attachment persistence (no base64)', async () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
     const v3 = LOCALMIND_MIGRATIONS.find((m) => m.version === 3);
     expect(v3).toBeDefined();
     expect(v3?.statements.join(' ')).toContain('attachments_json');
@@ -331,7 +331,7 @@ describe('Stage 8B-1 — Image Attachments & Local Vision', () => {
     };
     const persistence = new OpSqlitePersistence({ driver });
     const ver = await persistence.ensureMigrated();
-    expect(ver).toBe(3);
+    expect(ver).toBe(CURRENT_SCHEMA_VERSION);
     expect(executed.some((s) => s.includes('ADD COLUMN attachments_json'))).toBe(true);
     expect(executed.some((s) => s.includes('ADD COLUMN mmproj_json'))).toBe(true);
 
