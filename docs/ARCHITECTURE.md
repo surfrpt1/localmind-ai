@@ -35,6 +35,6 @@ Total model footprint adds:
 
 `src/extensibility/ExtensionContracts.ts` defines clean plug-in interfaces for future local-only modules without delaying core inference:
 - `ILocalRagEngine` & `IDocumentParser` (local PDF/document RAG)
-- `IMultimodalProjectorAdapter` (GGUF `mmproj` vision)
+- `IMultimodalProjectorAdapter` (GGUF `mmproj` vision — Stage 8B-1 implemented via `src/models/VisionSupport.ts` and `LlamaRnEngine` multimodal methods)
 - `ISpeechToTextEngine` (Whisper ASR) & `ITextToSpeechEngine` (local TTS)
 - `IToolRegistry` (function calling) & `ILocalApiServer` (`127.0.0.1` OpenAI-compatible server)

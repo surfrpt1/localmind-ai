@@ -7,7 +7,7 @@ export interface SqliteMigration {
   statements: string[];
 }
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const LOCALMIND_MIGRATIONS: SqliteMigration[] = [
   {
@@ -92,6 +92,14 @@ export const LOCALMIND_MIGRATIONS: SqliteMigration[] = [
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );`,
+    ],
+  },
+  {
+    version: 3,
+    name: 'add_message_attachments_and_model_projectors',
+    statements: [
+      `ALTER TABLE messages ADD COLUMN attachments_json TEXT;`,
+      `ALTER TABLE installed_models ADD COLUMN mmproj_json TEXT;`,
     ],
   },
 ];

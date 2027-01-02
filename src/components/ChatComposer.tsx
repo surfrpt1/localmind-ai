@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -8,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { formatBytes, ThemePalette } from '../theme/tokens';
+import { ImageAttachment } from '../types';
 
 export type AttachmentKind = 'image' | 'document' | 'audio' | 'video';
 
@@ -26,9 +28,14 @@ export interface ChatComposerProps {
   onStop: () => void;
   isGenerating: boolean;
   hasLoadedModel: boolean;
+  visionReady?: boolean;
+  hasProjector?: boolean;
   editingMessageId: string | null;
   onCancelEdit: () => void;
-  attachments?: ComposerAttachmentDraft[];
+  attachments?: ImageAttachment[];
+  onPickFromPhotos?: () => void;
+  onPickFromFiles?: () => void;
+  onPickImage?: () => void;
   onRemoveAttachment?: (id: string) => void;
   theme: ThemePalette;
   maxWidth: number;
@@ -36,22 +43,28 @@ export interface ChatComposerProps {
 }
 
 const PLANNED_MODALITIES: Array<{
-  kind: AttachmentKind;
+  kind: Exclude<AttachmentKind, 'image'>;
   label: string;
   stage: string;
   detail: string;
 }> = [
-  { kind: 'image', label: 'Photo / Camera', stage: 'Stage 8B', detail: 'Local vision models (mmproj)' },
-  { kind: 'document', label: 'Document', stage: 'Stage 8B', detail: 'PDF, TXT, MD, DOCX, CSV, JSON' },
+  { kind: 'document', label: 'Document', stage: 'Stage 8B-2', detail: 'PDF, TXT, MD, DOCX, CSV, JSON' },
   { kind: 'audio', label: 'Audio / Mic', stage: 'Stage 8C', detail: 'Local ASR transcription' },
   { kind: 'video', label: 'Video', stage: 'Stage 8D', detail: 'Local frame extraction' },
 ];
 
+function toDisplayImageUri(localPath: string): string {
+  if (localPath.startsWith('file://') || localPath.startsWith('content://')) {
+    return localPath;
+  }
+  return `file://${localPath}`;
+}
+
 /**
  * Mobile-first chat composer.
- * Stage 8A: Full working text input, send/stop/edit controls, attachment preview/remove
- * scaffolding, and an honest multimodal tray clearly labeling planned Stage 8B–8D inputs
- * (never pretending attachment processing is active before those stages are built).
+ * Stage 8B-1: Full local image attachment selection via photo library / file picker
+ * with thumbnail preview, size, remove action, and honest single-image limit.
+ * Document (Stage 8B-2), Audio (Stage 8C), and Video (Stage 8D) remain clearly labeled as planned.
  */
 export const ChatComposer: React.FC<ChatComposerProps> = ({
   value,
@@ -60,16 +73,25 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onStop,
   isGenerating,
   hasLoadedModel,
+  visionReady = false,
+  hasProjector = false,
   editingMessageId,
   onCancelEdit,
   attachments = [],
+  onPickFromPhotos,
+  onPickFromFiles,
+  onPickImage,
   onRemoveAttachment,
   theme,
   maxWidth,
   horizontalPadding = 16,
 }) => {
   const [trayOpen, setTrayOpen] = useState(false);
-  const canSend = value.trim().length > 0 && !isGenerating;
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && !isGenerating;
+  const imageBadgeLabel = visionReady ? 'Active' : hasProjector ? 'mmproj ready' : 'Needs mmproj';
+  const imageDetailLabel = hasProjector
+    ? 'Up to 1 local image (JPG/JPEG/PNG/BMP/GIF, max 15 MB)'
+    : 'Attach a matching mmproj GGUF in Model Library';
 
   return (
     <View
@@ -114,9 +136,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   { backgroundColor: theme.surfaceElevated, borderColor: theme.border },
                 ]}
               >
+                <Image
+                  source={{ uri: toDisplayImageUri(att.localPath) }}
+                  style={[styles.thumbnail, { backgroundColor: theme.bg }]}
+                  accessibilityLabel={`Preview of ${att.name}`}
+                />
                 <View style={styles.attachmentMeta}>
                   <Text style={[styles.attachmentKind, { color: theme.accent }]}>
-                    {att.kind.toUpperCase()}
+                    IMAGE
                   </Text>
                   <Text
                     style={[styles.attachmentName, { color: theme.textPrimary }]}
@@ -124,15 +151,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   >
                     {att.name}
                   </Text>
-                  {att.sizeBytes !== undefined && (
-                    <Text style={[styles.attachmentSize, { color: theme.textMuted }]}>
-                      {formatBytes(att.sizeBytes)}
-                    </Text>
-                  )}
+                  <Text style={[styles.attachmentSize, { color: theme.textMuted }]}>
+                    {formatBytes(att.sizeBytes)}
+                  </Text>
                 </View>
                 {onRemoveAttachment && (
                   <TouchableOpacity
                     onPress={() => onRemoveAttachment(att.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove attachment ${att.name}`}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     style={styles.removeBtn}
                   >
@@ -153,19 +180,107 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           >
             <View style={styles.trayHeader}>
               <Text style={[styles.trayTitle, { color: theme.textPrimary }]}>
-                Multimodal Attachments
+                Local Attachments (100% On-Device)
               </Text>
               <Text style={[styles.traySub, { color: theme.textMuted }]}>
-                Text inference is active; attachments unlock in Stages 8B–8D
+                Images stay local — no cloud uploads or external vision APIs
               </Text>
             </View>
             <View style={styles.trayGrid}>
+              <TouchableOpacity
+                onPress={() => {
+                  setTrayOpen(false);
+                  (onPickFromPhotos ?? onPickImage)?.();
+                }}
+                disabled={!onPickFromPhotos && !onPickImage}
+                accessibilityRole="button"
+                accessibilityLabel="Photos — open native photo gallery"
+                style={[
+                  styles.trayItem,
+                  styles.trayItemActive,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: hasProjector ? theme.accent : theme.border,
+                  },
+                ]}
+              >
+                <View style={styles.trayItemTop}>
+                  <Text style={[styles.trayItemLabel, { color: theme.textPrimary }]}>
+                    🖼 Photos
+                  </Text>
+                  <View
+                    style={[
+                      styles.stageBadge,
+                      {
+                        backgroundColor: hasProjector ? theme.accentSoft : theme.surfaceElevated,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.stageBadgeText,
+                        { color: hasProjector ? theme.accent : theme.textMuted },
+                      ]}
+                    >
+                      {imageBadgeLabel}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.trayItemDetail, { color: theme.textMuted }]}>
+                  {hasProjector ? 'Open gallery (JPG/PNG/BMP/GIF, max 15 MB)' : imageDetailLabel}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => {
+                  setTrayOpen(false);
+                  (onPickFromFiles ?? onPickImage)?.();
+                }}
+                disabled={!onPickFromFiles && !onPickImage}
+                accessibilityRole="button"
+                accessibilityLabel="Browse Files — open Files document picker"
+                style={[
+                  styles.trayItem,
+                  styles.trayItemActive,
+                  {
+                    backgroundColor: theme.surface,
+                    borderColor: hasProjector ? theme.accent : theme.border,
+                  },
+                ]}
+              >
+                <View style={styles.trayItemTop}>
+                  <Text style={[styles.trayItemLabel, { color: theme.textPrimary }]}>
+                    📁 Browse Files
+                  </Text>
+                  <View
+                    style={[
+                      styles.stageBadge,
+                      {
+                        backgroundColor: hasProjector ? theme.accentSoft : theme.surfaceElevated,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.stageBadgeText,
+                        { color: hasProjector ? theme.accent : theme.textMuted },
+                      ]}
+                    >
+                      {imageBadgeLabel}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.trayItemDetail, { color: theme.textMuted }]}>
+                  {hasProjector ? 'Open Files (JPG/PNG/BMP/GIF, max 15 MB)' : imageDetailLabel}
+                </Text>
+              </TouchableOpacity>
+
               {PLANNED_MODALITIES.map((item) => (
                 <View
                   key={item.kind}
                   style={[
                     styles.trayItem,
-                    { backgroundColor: theme.surface, borderColor: theme.borderSubtle },
+                    { backgroundColor: theme.surface, borderColor: theme.borderSubtle, opacity: 0.72 },
                   ]}
                 >
                   <View style={styles.trayItemTop}>
@@ -220,9 +335,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             placeholder={
               editingMessageId
                 ? 'Edit message and regenerate...'
-                : hasLoadedModel
-                  ? 'Message LocalMind AI (100% offline)...'
-                  : 'Load a local GGUF model to chat...'
+                : attachments.length > 0
+                  ? 'Ask a question about this image...'
+                  : hasLoadedModel
+                    ? 'Message LocalMind AI (100% offline)...'
+                    : 'Load a local GGUF model to chat...'
             }
             placeholderTextColor={theme.textMuted}
             multiline
@@ -307,11 +424,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    maxWidth: 210,
-    gap: 8,
+    borderRadius: 12,
+    padding: 6,
+    maxWidth: 260,
+    gap: 9,
+  },
+  thumbnail: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
   },
   attachmentMeta: {
     flex: 1,
@@ -329,7 +450,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
   },
   removeBtn: {
-    padding: 2,
+    padding: 4,
   },
   tray: {
     borderWidth: 1,
@@ -358,7 +479,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 10,
     padding: 9,
-    opacity: 0.78,
+  },
+  trayItemActive: {
+    opacity: 1,
   },
   trayItemTop: {
     flexDirection: 'row',

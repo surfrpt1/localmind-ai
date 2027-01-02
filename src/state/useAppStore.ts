@@ -11,10 +11,17 @@ import {
   DocumentPickerAdapter,
   getModelsDirectoryPath,
   importGgufViaPicker,
+  importMmprojViaPicker,
   NativeDocumentPickerAdapter,
   RnfsDownloadTransport,
   RnfsModelFileSystem,
+  removeLocalFileIfExists,
 } from '../models/NativeModelTransfer';
+import {
+  canFitVisionOverhead,
+  checkProjectorCompatibility,
+  MAX_IMAGES_PER_MESSAGE,
+} from '../models/VisionSupport';
 import { ModelOptimizer } from '../optimization/ModelOptimizer';
 import { DEFAULT_APP_SETTINGS, LocalDatabase } from '../storage/LocalDatabase';
 import { createProductionPersistence } from '../storage/OpSqlitePersistence';
@@ -28,12 +35,16 @@ import {
   DownloadTask,
   HuggingFaceGgufFile,
   HuggingFaceModelSummary,
+  ImageAttachment,
   InferenceConfig,
   InstalledModel,
+  InstalledProjector,
   OptimizationPlan,
   OptimizationTier,
   Persona,
 } from '../types';
+
+export type VisionRuntimeStatus = 'idle' | 'initializing' | 'ready' | 'processing' | 'error';
 
 export interface AppState {
   initialized: boolean;
@@ -44,6 +55,11 @@ export interface AppState {
   activeOptimizationPlan: OptimizationPlan | null;
   loadingProgress: number | null;
   lastError: string | null;
+
+  // Stage 8B-1 Vision state
+  visionEnabled: boolean;
+  visionStatus: VisionRuntimeStatus;
+  pendingAttachments: ImageAttachment[];
 
   // Chat state
   conversations: Conversation[];
@@ -88,6 +104,20 @@ export interface AppState {
   ) => Promise<void>;
   unloadCurrentModel: () => Promise<void>;
 
+  // Stage 8B-1 attachment & projector actions
+  addPendingAttachment: (attachment: ImageAttachment) => boolean;
+  removePendingAttachment: (attachmentId: string) => void;
+  clearPendingAttachments: () => void;
+  attachMmprojToModel: (
+    modelId: string,
+    projector: InstalledProjector,
+    options?: { allowUnverifiedPair?: boolean },
+  ) => Promise<{ ok: boolean; reason: string }>;
+  importMmprojForModel: (modelId: string) => Promise<InstalledProjector | null>;
+  removeMmprojFromModel: (modelId: string) => Promise<void>;
+  initializeVisionForLoadedModel: () => Promise<boolean>;
+  releaseVisionForLoadedModel: () => Promise<void>;
+
   createConversation: (personaId?: string) => Promise<Conversation>;
   selectConversation: (conversationId: string) => void;
   deleteConversation: (conversationId: string) => Promise<void>;
@@ -96,7 +126,7 @@ export interface AppState {
     patch: Partial<Pick<Conversation, 'title' | 'systemPrompt' | 'generationOverrides'>>,
   ) => Promise<void>;
 
-  sendMessage: (userText: string) => Promise<void>;
+  sendMessage: (userText: string, attachments?: ImageAttachment[]) => Promise<void>;
   stopGeneration: () => Promise<void>;
   editMessageAndRegenerate: (messageId: string, newContent: string) => Promise<void>;
   regenerateLastResponse: (assistantMessageId?: string) => Promise<void>;
@@ -159,10 +189,14 @@ export const useAppStore = create<AppState>((set, get) => {
     });
   });
 
-  const generateAssistantReply = async (conv: Conversation): Promise<void> => {
+  const generateAssistantReply = async (
+    conv: Conversation,
+    mediaPaths?: string[],
+  ): Promise<void> => {
     const { db, engine } = get();
     const convId = conv.id;
     const history = db.listMessages(convId);
+    const hasMedia = Boolean(mediaPaths && mediaPaths.length > 0);
 
     set({
       messages: history,
@@ -172,6 +206,7 @@ export const useAppStore = create<AppState>((set, get) => {
       isStreamingThinking: false,
       liveTokensPerSec: null,
       lastError: null,
+      ...(hasMedia ? { visionStatus: 'processing' as const } : {}),
     });
 
     try {
@@ -182,6 +217,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const res = await engine.complete({
         messages: promptMessages,
+        ...(hasMedia ? { mediaPaths } : {}),
         temperature: conv.generationOverrides?.temperature,
         topK: conv.generationOverrides?.topK,
         topP: conv.generationOverrides?.topP,
@@ -218,6 +254,7 @@ export const useAppStore = create<AppState>((set, get) => {
           streamingReasoning: '',
           isStreamingThinking: false,
           liveTokensPerSec: null,
+          ...(hasMedia ? { visionStatus: get().visionEnabled ? 'ready' : 'idle' } : {}),
         });
         return;
       }
@@ -247,6 +284,7 @@ export const useAppStore = create<AppState>((set, get) => {
         streamingReasoning: '',
         isStreamingThinking: false,
         liveTokensPerSec: assistantMsg.metrics?.generationTokensPerSecond ?? null,
+        ...(hasMedia ? { visionStatus: get().visionEnabled ? 'ready' : 'idle' } : {}),
       });
     } catch (err) {
       set({
@@ -257,6 +295,7 @@ export const useAppStore = create<AppState>((set, get) => {
         isStreamingThinking: false,
         liveTokensPerSec: null,
         lastError: err instanceof Error ? err.message : String(err),
+        ...(hasMedia ? { visionStatus: get().visionEnabled ? 'ready' : 'error' } : {}),
       });
     }
   };
@@ -270,6 +309,10 @@ export const useAppStore = create<AppState>((set, get) => {
     activeOptimizationPlan: null,
     loadingProgress: null,
     lastError: null,
+
+    visionEnabled: false,
+    visionStatus: 'idle',
+    pendingAttachments: [],
 
     conversations: [],
     activeConversationId: null,
@@ -349,7 +392,7 @@ export const useAppStore = create<AppState>((set, get) => {
       allowUnsafeOverride = false,
     ) => {
       const { deviceProfile, optimizer, engine, settings } = get();
-      set({ lastError: null, loadingProgress: 0 });
+      set({ lastError: null, loadingProgress: 0, visionEnabled: false, visionStatus: 'idle' });
 
       try {
         let config: InferenceConfig;
@@ -410,10 +453,14 @@ export const useAppStore = create<AppState>((set, get) => {
           loadedModel: loaded,
           loadedModelMeta: model,
           loadingProgress: null,
+          visionEnabled: false,
+          visionStatus: 'idle',
         });
       } catch (err) {
         set({
           loadingProgress: null,
+          visionEnabled: false,
+          visionStatus: 'error',
           lastError: err instanceof Error ? err.message : String(err),
         });
       }
@@ -421,7 +468,251 @@ export const useAppStore = create<AppState>((set, get) => {
 
     unloadCurrentModel: async () => {
       await get().engine.unloadModel();
-      set({ loadedModel: null, loadedModelMeta: null, liveTokensPerSec: null });
+      set({
+        loadedModel: null,
+        loadedModelMeta: null,
+        liveTokensPerSec: null,
+        visionEnabled: false,
+        visionStatus: 'idle',
+      });
+    },
+
+    addPendingAttachment: (attachment) => {
+      const current = get().pendingAttachments;
+      if (current.length >= MAX_IMAGES_PER_MESSAGE) {
+        set({
+          lastError: `Stage 8B-1 supports up to ${MAX_IMAGES_PER_MESSAGE} image per message for mobile memory safety. Remove the existing image first.`,
+        });
+        return false;
+      }
+      set({ pendingAttachments: [...current, attachment], lastError: null });
+      return true;
+    },
+
+    removePendingAttachment: (attachmentId) => {
+      set((prev) => ({
+        pendingAttachments: prev.pendingAttachments.filter((a) => a.id !== attachmentId),
+      }));
+    },
+
+    clearPendingAttachments: () => set({ pendingAttachments: [] }),
+
+    attachMmprojToModel: async (modelId, projector, options = {}) => {
+      const { db, installedModels, loadedModelMeta, deviceProfile, activeOptimizationPlan } = get();
+      const target = installedModels.find((m) => m.id === modelId);
+      if (!target) {
+        return { ok: false, reason: 'Target model was not found in the local library.' };
+      }
+
+      const compat = checkProjectorCompatibility(target, projector);
+      if (!compat.compatible && !options.allowUnverifiedPair) {
+        set({ lastError: compat.reason });
+        return { ok: false, reason: compat.reason };
+      }
+
+      if (deviceProfile) {
+        const textFootprint =
+          activeOptimizationPlan?.modelId === modelId
+            ? activeOptimizationPlan.profiles[activeOptimizationPlan.recommendedTier].memoryEstimate
+                .totalModelFootprintBytes
+            : target.fileSizeBytes;
+        const fitCheck = canFitVisionOverhead(textFootprint, projector.fileSizeBytes, deviceProfile);
+        if (!fitCheck.fits) {
+          set({ lastError: fitCheck.message });
+          return { ok: false, reason: fitCheck.message };
+        }
+      }
+
+      const linkedProjector: InstalledProjector = {
+        ...projector,
+        attachedModelId: modelId,
+      };
+      const updatedModel: InstalledModel = {
+        ...target,
+        mmproj: linkedProjector,
+      };
+      const updatedList = installedModels.map((m) => (m.id === modelId ? updatedModel : m));
+      await db.saveModels(updatedList);
+      set({
+        installedModels: updatedList,
+        ...(loadedModelMeta?.id === modelId ? { loadedModelMeta: updatedModel } : {}),
+        lastError: null,
+      });
+      return { ok: true, reason: compat.reason };
+    },
+
+    importMmprojForModel: async (modelId) => {
+      const { documentPicker, isGenerating, engine, installedModels } = get();
+      if (isGenerating || engine.isGenerating()) {
+        set({
+          lastError: 'Stop active generation before attaching or replacing a multimodal projector.',
+        });
+        return null;
+      }
+      set({ lastError: null });
+      try {
+        const projector = await importMmprojViaPicker(documentPicker, modelId);
+        if (!projector) return null;
+        const result = await get().attachMmprojToModel(modelId, projector);
+        if (!result.ok) {
+          // Clean up rejected copied file unless another installed model references it
+          const referenced = installedModels.some((m) => m.mmproj?.filePath === projector.filePath);
+          if (!referenced) {
+            await removeLocalFileIfExists(projector.filePath);
+          }
+          return null;
+        }
+        return projector;
+      } catch (err) {
+        set({ lastError: err instanceof Error ? err.message : String(err) });
+        return null;
+      }
+    },
+
+    removeMmprojFromModel: async (modelId) => {
+      const { db, installedModels, loadedModelMeta, isGenerating, engine } = get();
+      if (isGenerating || engine.isGenerating()) {
+        set({
+          lastError: 'Stop active generation before removing a multimodal projector.',
+        });
+        return;
+      }
+      const target = installedModels.find((m) => m.id === modelId);
+      const removedPath = target?.mmproj?.filePath;
+
+      if (loadedModelMeta?.id === modelId) {
+        await get().releaseVisionForLoadedModel();
+      }
+      const updatedList = installedModels.map((m) =>
+        m.id === modelId ? { ...m, mmproj: undefined } : m,
+      );
+      await db.saveModels(updatedList);
+      set({
+        installedModels: updatedList,
+        ...(loadedModelMeta?.id === modelId
+          ? { loadedModelMeta: { ...loadedModelMeta, mmproj: undefined } }
+          : {}),
+      });
+
+      if (removedPath) {
+        const stillReferenced = updatedList.some((m) => m.mmproj?.filePath === removedPath);
+        if (!stillReferenced) {
+          await removeLocalFileIfExists(removedPath);
+        }
+      }
+    },
+
+    initializeVisionForLoadedModel: async () => {
+      const { engine, loadedModel, loadedModelMeta, visionEnabled, isGenerating } = get();
+      if (!loadedModel || !loadedModelMeta) {
+        set({
+          visionEnabled: false,
+          visionStatus: 'error',
+          lastError: 'Load a GGUF model before initializing vision support.',
+        });
+        return false;
+      }
+      if (!loadedModelMeta.mmproj) {
+        set({
+          visionEnabled: false,
+          visionStatus: 'error',
+          lastError: `No mmproj projector is attached to "${loadedModelMeta.name}". Import the matching mmproj GGUF in Model Library.`,
+        });
+        return false;
+      }
+      // Fast path: already initialized on a ctxShift: false context — avoid unnecessary reload.
+      if (visionEnabled && loadedModel.visionSupported && !loadedModel.config.ctxShift) {
+        return true;
+      }
+      if (typeof engine.initMultimodal !== 'function') {
+        set({
+          visionEnabled: false,
+          visionStatus: 'error',
+          lastError: 'Current inference engine does not support local multimodal vision.',
+        });
+        return false;
+      }
+
+      set({ visionStatus: 'initializing', lastError: null });
+
+      let activeLoadedState = loadedModel;
+      // Upstream llama.rn requires ctx_shift: false for multimodal vision because
+      // context shifting can invalidate media-token positions.
+      if (activeLoadedState.config.ctxShift) {
+        try {
+          if (isGenerating || engine.isGenerating()) {
+            await engine.stopGeneration();
+          }
+          const correctedConfig = {
+            ...activeLoadedState.config,
+            ctxShift: false,
+          };
+          await engine.unloadModel();
+          activeLoadedState = await engine.loadModel(correctedConfig);
+          set({
+            loadedModel: activeLoadedState,
+            visionEnabled: false,
+            visionStatus: 'initializing',
+          });
+        } catch (err) {
+          set({
+            loadedModel: null,
+            loadedModelMeta: null,
+            visionEnabled: false,
+            visionStatus: 'error',
+            lastError: `Failed to reload model with context shifting disabled for vision: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          });
+          return false;
+        }
+      }
+
+      try {
+        const res = await engine.initMultimodal({
+          mmprojPath: loadedModelMeta.mmproj.filePath,
+          useGpu: activeLoadedState.gpuActive,
+        });
+        if (!res.enabled || !res.vision) {
+          set({
+            visionEnabled: false,
+            visionStatus: 'error',
+            loadedModel: engine.getLoadedState() ?? activeLoadedState,
+            lastError: 'Multimodal projector did not enable vision support on this device.',
+          });
+          return false;
+        }
+        set({
+          visionEnabled: true,
+          visionStatus: 'ready',
+          loadedModel: engine.getLoadedState() ?? activeLoadedState,
+        });
+        return true;
+      } catch (err) {
+        set({
+          visionEnabled: false,
+          visionStatus: 'error',
+          loadedModel: engine.getLoadedState() ?? activeLoadedState,
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      }
+    },
+
+    releaseVisionForLoadedModel: async () => {
+      const { engine, loadedModel } = get();
+      if (typeof engine.releaseMultimodal === 'function') {
+        try {
+          await engine.releaseMultimodal();
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      set({
+        visionEnabled: false,
+        visionStatus: 'idle',
+        ...(loadedModel ? { loadedModel: engine.getLoadedState() ?? loadedModel } : {}),
+      });
     },
 
     createConversation: async (personaId) => {
@@ -448,6 +739,7 @@ export const useAppStore = create<AppState>((set, get) => {
         conversations: db.listConversations(),
         activeConversationId: conv.id,
         messages: [],
+        pendingAttachments: [],
       });
       return conv;
     },
@@ -462,8 +754,36 @@ export const useAppStore = create<AppState>((set, get) => {
 
     deleteConversation: async (conversationId) => {
       const { db, activeConversationId } = get();
+      const doomedPaths = new Set<string>();
+      for (const msg of db.listMessages(conversationId)) {
+        for (const att of msg.attachments ?? []) {
+          if (att.localPath) {
+            doomedPaths.add(att.localPath);
+          }
+        }
+      }
+
       await db.deleteConversation(conversationId);
       const remaining = db.listConversations();
+
+      if (doomedPaths.size > 0) {
+        const stillReferenced = new Set<string>();
+        for (const conv of remaining) {
+          for (const msg of db.listMessages(conv.id)) {
+            for (const att of msg.attachments ?? []) {
+              if (att.localPath) {
+                stillReferenced.add(att.localPath);
+              }
+            }
+          }
+        }
+        for (const candidate of doomedPaths) {
+          if (!stillReferenced.has(candidate)) {
+            await removeLocalFileIfExists(candidate);
+          }
+        }
+      }
+
       const nextId =
         activeConversationId === conversationId ? remaining[0]?.id ?? null : activeConversationId;
       set({
@@ -486,46 +806,85 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ conversations: db.listConversations() });
     },
 
-    sendMessage: async (userText) => {
+    sendMessage: async (userText, explicitAttachments) => {
       const trimmed = userText.trim();
-      if (!trimmed) return;
-
       const state = get();
+      const attachmentsToSend = explicitAttachments ?? state.pendingAttachments;
+
+      if (!trimmed && attachmentsToSend.length === 0) return;
       if (state.isGenerating) return;
       if (!state.loadedModel) {
         set({ lastError: 'Load a GGUF model from the Models tab before sending a message.' });
         return;
       }
 
-      let convId = state.activeConversationId;
-      let conv = state.conversations.find((c) => c.id === convId);
+      if (attachmentsToSend.length > MAX_IMAGES_PER_MESSAGE) {
+        set({
+          lastError: `Up to ${MAX_IMAGES_PER_MESSAGE} image can be sent per message for mobile memory safety.`,
+        });
+        return;
+      }
+
+      let mediaPaths: string[] | undefined;
+      if (attachmentsToSend.length > 0) {
+        const visionOk = await get().initializeVisionForLoadedModel();
+        if (!visionOk) {
+          return;
+        }
+        mediaPaths = attachmentsToSend.map((a) => a.localPath);
+      }
+
+      const fresh = get();
+      let convId = fresh.activeConversationId;
+      let conv = fresh.conversations.find((c) => c.id === convId);
       if (!conv) {
-        conv = await state.createConversation();
+        conv = await fresh.createConversation();
         convId = conv.id;
       }
+
+      const messageContent = trimmed || 'Describe the attached image.';
+      const metadataOnlyAttachments: ImageAttachment[] | undefined =
+        attachmentsToSend.length > 0
+          ? attachmentsToSend.map((a) => ({
+              id: a.id,
+              kind: 'image' as const,
+              name: a.name,
+              localPath: a.localPath,
+              mimeType: a.mimeType,
+              sizeBytes: a.sizeBytes,
+              createdAt: a.createdAt,
+            }))
+          : undefined;
 
       const userMsg: ChatMessage = {
         id: nextMessageId('u'),
         conversationId: convId!,
         role: 'user',
-        content: trimmed,
+        content: messageContent,
+        ...(metadataOnlyAttachments ? { attachments: metadataOnlyAttachments } : {}),
         createdAt: nextMessageTimestamp(),
       };
 
-      await state.db.saveMessage(userMsg);
+      await fresh.db.saveMessage(userMsg);
+      set({ pendingAttachments: [] });
+
       if (conv.title === 'New Conversation') {
-        await state.updateConversationSettings(conv.id, {
-          title: trimmed.slice(0, 48),
+        await fresh.updateConversationSettings(conv.id, {
+          title: messageContent.slice(0, 48),
         });
         conv = get().conversations.find((c) => c.id === convId) ?? conv;
       }
 
-      await generateAssistantReply(conv);
+      await generateAssistantReply(conv, mediaPaths);
     },
 
     stopGeneration: async () => {
       await get().engine.stopGeneration();
-      set({ isGenerating: false, isStreamingThinking: false });
+      set({
+        isGenerating: false,
+        isStreamingThinking: false,
+        visionStatus: get().visionEnabled ? 'ready' : 'idle',
+      });
     },
 
     editMessageAndRegenerate: async (messageId, newContent) => {
@@ -554,7 +913,13 @@ export const useAppStore = create<AppState>((set, get) => {
         updatedAt: new Date().toISOString(),
       });
 
-      await generateAssistantReply(conv);
+      const mediaPaths = target.attachments?.map((a) => a.localPath);
+      if (mediaPaths && mediaPaths.length > 0) {
+        const visionOk = await get().initializeVisionForLoadedModel();
+        if (!visionOk) return;
+      }
+
+      await generateAssistantReply(conv, mediaPaths);
     },
 
     regenerateLastResponse: async (assistantMessageId) => {
@@ -590,7 +955,13 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!targetUser) return;
 
       await state.db.truncateMessagesAfter(state.activeConversationId, targetUser.id);
-      await generateAssistantReply(conv);
+      const mediaPaths = targetUser.attachments?.map((a) => a.localPath);
+      if (mediaPaths && mediaPaths.length > 0) {
+        const visionOk = await get().initializeVisionForLoadedModel();
+        if (!visionOk) return;
+      }
+
+      await generateAssistantReply(conv, mediaPaths);
     },
 
     importLocalGgufFromPicker: async () => {

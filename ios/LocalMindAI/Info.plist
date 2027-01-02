@@ -39,6 +39,8 @@
     </array>
     <key>UIRequiresFullScreen</key>
     <false/>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>LocalMind AI only accesses a photo you select so it can analyze it 100% locally on your device.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>

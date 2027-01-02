@@ -42,6 +42,8 @@ export const GGUF_FILE_TYPE_MAP: Record<number, QuantizationType> = {
 export const SUPPORTED_LLAMA_CPP_ARCHITECTURES = new Set<string>([
   'llama',
   'qwen2',
+  'qwen2vl',
+  'qwen25vl',
   'qwen2moe',
   'qwen3',
   'qwen3moe',

@@ -1,12 +1,16 @@
 import { ModelOptimizer } from '../optimization/ModelOptimizer';
 import { DeviceProfile, InstalledModel, OptimizationTier, StabilityRisk } from '../types';
+import { estimateVisionOverheadBytes } from './VisionSupport';
 
 export type ModelCompatibilityStatus = 'COMPATIBLE' | 'TIGHT' | 'INCOMPATIBLE' | 'UNKNOWN';
+export type VisionCapabilityStatus = 'none' | 'projector_ready' | 'vision_active';
 
 export interface ModelCapabilitySummary {
   formatLabel: string;
   capabilities: string[];
   estimatedRamBytes: number | null;
+  estimatedVisionOverheadBytes: number | null;
+  visionStatus: VisionCapabilityStatus;
   recommendedTier: OptimizationTier | null;
   compatibilityStatus: ModelCompatibilityStatus;
   compatibilityLabel: string;
@@ -19,23 +23,37 @@ const sharedOptimizer = new ModelOptimizer();
  * Computes honest, inspectable model capability and memory compatibility metadata
  * for the Model Library and quick-switcher UI.
  *
- * Stage 8A honesty invariant:
- * LocalMind AI currently executes text GGUF inference only; multimodal vision/audio/video
- * capabilities are not advertised until their respective stages (8B–8D) are implemented.
+ * Honesty invariant:
+ * "Vision" is advertised strictly when a paired mmproj projector is attached AND
+ * successfully initialized in the active runtime session. Audio/video remain out of scope
+ * for Stage 8B-1.
  */
 export function getModelCapabilitySummary(
   model: InstalledModel,
   device: DeviceProfile | null,
+  options: { visionInitialized?: boolean } = {},
 ): ModelCapabilitySummary {
   const version = model.metadata.version || 3;
   const formatLabel = `GGUF v${version}`;
-  const capabilities: string[] = ['Text'];
+  const hasProjector = Boolean(model.mmproj);
+  const visionActive = hasProjector && Boolean(options.visionInitialized);
+  const capabilities: string[] = visionActive ? ['Text', 'Vision'] : ['Text'];
+  const visionStatus: VisionCapabilityStatus = visionActive
+    ? 'vision_active'
+    : hasProjector
+      ? 'projector_ready'
+      : 'none';
+  const visionOverhead = model.mmproj
+    ? estimateVisionOverheadBytes(model.mmproj.fileSizeBytes)
+    : null;
 
   if (!model.metadata.isSupportedByRuntime) {
     return {
       formatLabel,
       capabilities,
       estimatedRamBytes: null,
+      estimatedVisionOverheadBytes: visionOverhead,
+      visionStatus,
       recommendedTier: null,
       compatibilityStatus: 'INCOMPATIBLE',
       compatibilityLabel: 'Unsupported Architecture',
@@ -48,6 +66,8 @@ export function getModelCapabilitySummary(
       formatLabel,
       capabilities,
       estimatedRamBytes: null,
+      estimatedVisionOverheadBytes: visionOverhead,
+      visionStatus,
       recommendedTier: null,
       compatibilityStatus: 'UNKNOWN',
       compatibilityLabel: 'Profiling device...',
@@ -64,10 +84,26 @@ export function getModelCapabilitySummary(
       formatLabel,
       capabilities,
       estimatedRamBytes,
+      estimatedVisionOverheadBytes: visionOverhead,
+      visionStatus,
       recommendedTier: plan.recommendedTier,
       compatibilityStatus: 'INCOMPATIBLE',
       compatibilityLabel: 'Exceeds Safe RAM',
       stabilityRisk: 'UNSAFE',
+    };
+  }
+
+  if (visionOverhead !== null && estimatedRamBytes + visionOverhead > device.runtimeMemoryLimitBytes) {
+    return {
+      formatLabel,
+      capabilities,
+      estimatedRamBytes,
+      estimatedVisionOverheadBytes: visionOverhead,
+      visionStatus,
+      recommendedTier: plan.recommendedTier,
+      compatibilityStatus: 'TIGHT',
+      compatibilityLabel: 'Text OK · Vision Exceeds Safe RAM',
+      stabilityRisk: 'HIGH',
     };
   }
 
@@ -76,6 +112,8 @@ export function getModelCapabilitySummary(
       formatLabel,
       capabilities,
       estimatedRamBytes,
+      estimatedVisionOverheadBytes: visionOverhead,
+      visionStatus,
       recommendedTier: plan.recommendedTier,
       compatibilityStatus: 'TIGHT',
       compatibilityLabel:
@@ -88,6 +126,8 @@ export function getModelCapabilitySummary(
     formatLabel,
     capabilities,
     estimatedRamBytes,
+    estimatedVisionOverheadBytes: visionOverhead,
+    visionStatus,
     recommendedTier: plan.recommendedTier,
     compatibilityStatus: 'COMPATIBLE',
     compatibilityLabel: `Compatible (${plan.recommendedTier})`,

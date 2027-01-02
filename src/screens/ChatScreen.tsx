@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Clipboard,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
@@ -15,6 +16,7 @@ import { ConversationDrawer } from '../components/ConversationDrawer';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { ModelSwitcherModal } from '../components/ModelSwitcherModal';
 import { ThinkingSection } from '../components/ThinkingSection';
+import { pickImageAttachment, pickImageFromPhotoLibrary } from '../models/NativeModelTransfer';
 import { useAppStore } from '../state/useAppStore';
 import { formatBytes } from '../theme/tokens';
 import { useResponsiveLayout } from '../theme/useResponsiveLayout';
@@ -40,6 +42,13 @@ interface ScrollEventShape {
   };
 }
 
+function toDisplayImageUri(localPath: string): string {
+  if (localPath.startsWith('file://') || localPath.startsWith('content://')) {
+    return localPath;
+  }
+  return `file://${localPath}`;
+}
+
 export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const {
     theme,
@@ -58,6 +67,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [missingImageIds, setMissingImageIds] = useState<Record<string, boolean>>({});
 
   const listRef = useRef<{ scrollToEnd?: (opts?: { animated?: boolean }) => void } | null>(null);
   const isNearBottomRef = useRef(true);
@@ -76,6 +86,10 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const isStreamingThinking = useAppStore((s) => s.isStreamingThinking);
   const liveTokensPerSec = useAppStore((s) => s.liveTokensPerSec);
   const lastError = useAppStore((s) => s.lastError);
+  const visionEnabled = useAppStore((s) => s.visionEnabled);
+  const visionStatus = useAppStore((s) => s.visionStatus);
+  const pendingAttachments = useAppStore((s) => s.pendingAttachments);
+  const documentPicker = useAppStore((s) => s.documentPicker);
 
   const createConversation = useAppStore((s) => s.createConversation);
   const selectConversation = useAppStore((s) => s.selectConversation);
@@ -86,6 +100,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
   const stopGeneration = useAppStore((s) => s.stopGeneration);
   const editMessageAndRegenerate = useAppStore((s) => s.editMessageAndRegenerate);
   const regenerateLastResponse = useAppStore((s) => s.regenerateLastResponse);
+  const addPendingAttachment = useAppStore((s) => s.addPendingAttachment);
+  const removePendingAttachment = useAppStore((s) => s.removePendingAttachment);
   const clearError = useAppStore((s) => s.clearError);
 
   useEffect(() => {
@@ -105,9 +121,35 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
     isNearBottomRef.current = distanceFromBottom <= SCROLL_NEAR_BOTTOM_THRESHOLD;
   };
 
+  const handlePickFromPhotos = async () => {
+    try {
+      const picked = await pickImageFromPhotoLibrary(documentPicker);
+      if (picked) {
+        addPendingAttachment(picked);
+      }
+    } catch (err) {
+      useAppStore.setState({
+        lastError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handlePickFromFiles = async () => {
+    try {
+      const picked = await pickImageAttachment(documentPicker);
+      if (picked) {
+        addPendingAttachment(picked);
+      }
+    } catch (err) {
+      useAppStore.setState({
+        lastError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const handleSend = async () => {
     const text = input.trim();
-    if (!text) return;
+    if (!text && pendingAttachments.length === 0) return;
     setInput('');
     isNearBottomRef.current = true;
     if (editingMessageId) {
@@ -310,6 +352,40 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
             </Text>
           </View>
 
+          {item.attachments && item.attachments.length > 0 && (
+            <View style={styles.msgAttachmentsWrap}>
+              {item.attachments.map((att) => {
+                const isMissing = Boolean(att.missing || missingImageIds[att.id]);
+                if (isMissing) {
+                  return (
+                    <View
+                      key={att.id}
+                      style={[
+                        styles.missingAttachmentCard,
+                        { backgroundColor: theme.surfaceElevated, borderColor: theme.border },
+                      ]}
+                    >
+                      <Text style={[styles.missingAttachmentText, { color: theme.textMuted }]}>
+                        Image unavailable ({att.name})
+                      </Text>
+                    </View>
+                  );
+                }
+                return (
+                  <Image
+                    key={att.id}
+                    source={{ uri: toDisplayImageUri(att.localPath) }}
+                    onError={() =>
+                      setMissingImageIds((prev) => ({ ...prev, [att.id]: true }))
+                    }
+                    style={[styles.msgImagePreview, { backgroundColor: theme.bg }]}
+                    accessibilityLabel={`Attached image ${att.name}`}
+                  />
+                );
+              })}
+            </View>
+          )}
+
           <View style={styles.contentArea}>
             <MarkdownRenderer
               content={item.content}
@@ -447,6 +523,12 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
     </View>
   );
 
+  const streamingStatusLabel = isStreamingThinking
+    ? 'Thinking…'
+    : visionStatus === 'processing'
+      ? 'Analyzing image…'
+      : 'Generating…';
+
   return (
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <ConversationDrawer
@@ -522,8 +604,8 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
               <Text style={[styles.modelPillMeta, { color: theme.textMuted }]} numberOfLines={1}>
                 {loadedModel && loadedModelMeta
                   ? `${loadedModelMeta.quantization} · ${loadedModel.activeBackend}${
-                      liveTokensPerSec !== null ? ` · ${liveTokensPerSec} tok/s` : ''
-                    }`
+                      visionEnabled ? ' · Vision' : ''
+                    }${liveTokensPerSec !== null ? ` · ${liveTokensPerSec} tok/s` : ''}`
                   : deviceProfile?.availableRamBytes
                     ? `Free RAM: ${formatBytes(deviceProfile.availableRamBytes)}`
                     : 'Tap to load GGUF'}
@@ -597,7 +679,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
                   key: 'streaming-assistant-card',
                   content: streamingText,
                   streaming: true,
-                  statusLabel: isStreamingThinking ? 'Thinking…' : 'Generating…',
+                  statusLabel: streamingStatusLabel,
                   metricsLabel:
                     liveTokensPerSec !== null ? `${liveTokensPerSec} tok/s` : undefined,
                 })
@@ -612,11 +694,17 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ onNavigate }) => {
           onStop={() => stopGeneration()}
           isGenerating={isGenerating}
           hasLoadedModel={Boolean(loadedModel)}
+          visionReady={visionEnabled}
+          hasProjector={Boolean(loadedModelMeta?.mmproj)}
           editingMessageId={editingMessageId}
           onCancelEdit={() => {
             setEditingMessageId(null);
             setInput('');
           }}
+          attachments={pendingAttachments}
+          onPickFromPhotos={handlePickFromPhotos}
+          onPickFromFiles={handlePickFromFiles}
+          onRemoveAttachment={removePendingAttachment}
           theme={theme}
           maxWidth={contentMaxWidth}
           horizontalPadding={horizontalPadding}
@@ -762,6 +850,25 @@ const styles = StyleSheet.create({
   contentArea: {
     width: '100%',
     flexShrink: 1,
+  },
+  msgAttachmentsWrap: {
+    marginBottom: 10,
+    gap: 8,
+  },
+  msgImagePreview: {
+    width: 220,
+    height: 165,
+    borderRadius: 10,
+  },
+  missingAttachmentCard: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  missingAttachmentText: {
+    fontSize: 12,
+    fontStyle: 'italic',
   },
   roleTag: {
     fontSize: 11,

@@ -110,6 +110,20 @@ export interface GgufMetadata {
   compatibilityNotes: string[];
 }
 
+export interface InstalledProjector {
+  id: string;
+  name: string;
+  filePath: string;
+  fileSizeBytes: number;
+  quantization: QuantizationType;
+  sha256?: string;
+  source: 'local_import' | 'huggingface';
+  hfRepoId?: string;
+  hfFilename?: string;
+  importedAt: string;
+  attachedModelId?: string;
+}
+
 export interface InstalledModel {
   id: string;
   name: string;
@@ -123,6 +137,21 @@ export interface InstalledModel {
   hfFilename?: string;
   importedAt: string;
   metadata: GgufMetadata;
+  /** Optional paired multimodal projector (mmproj) metadata for local vision models. */
+  mmproj?: InstalledProjector;
+}
+
+export interface ImageAttachment {
+  id: string;
+  kind: 'image';
+  name: string;
+  /** Durable local file path (never base64 binary data). */
+  localPath: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  /** Set at render time when the underlying local file is missing or deleted. */
+  missing?: boolean;
 }
 
 export interface TheoreticalMemoryEstimate {
@@ -223,6 +252,10 @@ export type InferenceErrorCode =
   | 'ALREADY_GENERATING'
   | 'NOT_LOADED'
   | 'CANCELLED'
+  | 'MULTIMODAL_NOT_SUPPORTED'
+  | 'MISSING_PROJECTOR'
+  | 'INVALID_IMAGE'
+  | 'MULTIMODAL_INIT_FAILED'
   | 'UNKNOWN';
 
 export class InferenceError extends Error {
@@ -250,6 +283,8 @@ export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
   reasoningContent?: string;
+  /** Durable local attachment references (metadata only, never base64). */
+  attachments?: ImageAttachment[];
   createdAt: string;
   updatedAt?: string;
   metrics?: {

@@ -1,5 +1,10 @@
 import type { LlamaContext, ContextParams, NativeBackendDeviceInfo } from 'llama.rn';
 import {
+  DEFAULT_IMAGE_MAX_TOKENS,
+  DEFAULT_IMAGE_MIN_TOKENS,
+  normalizeLocalMediaPath,
+} from '../models/VisionSupport';
+import {
   InferenceBackendId,
   InferenceConfig,
   InferenceError,
@@ -10,6 +15,8 @@ import {
   CompletionResponse,
   IInferenceEngine,
   LoadedModelState,
+  MultimodalInitOptions,
+  MultimodalSupportStatus,
   NativeBenchmarkOutput,
   RuntimeBackendDevice,
 } from './InferenceEngine';
@@ -45,6 +52,33 @@ function classifyNativeError(err: unknown): InferenceError {
       `Model load or inference exceeded available device memory: ${msg}`,
       true,
       'Reduce context length, offload fewer GPU layers, or switch to the SAFE profile / a smaller quantization (e.g. Q4_K_M).',
+    );
+  }
+
+  if (lower.includes('mmproj') && (lower.includes('not found') || lower.includes('no such file'))) {
+    return new InferenceError(
+      'MISSING_PROJECTOR',
+      `Multimodal projector file could not be opened: ${msg}`,
+      true,
+      'Re-import the matching mmproj GGUF file in Model Library.',
+    );
+  }
+
+  if (lower.includes('multimodal') && (lower.includes('not enabled') || lower.includes('init'))) {
+    return new InferenceError(
+      'MULTIMODAL_INIT_FAILED',
+      `Multimodal vision initialization failed: ${msg}`,
+      true,
+      'Verify the projector matches the loaded model and try releasing/reloading the model.',
+    );
+  }
+
+  if (lower.includes('image') && (lower.includes('invalid') || lower.includes('decode') || lower.includes('unsupported'))) {
+    return new InferenceError(
+      'INVALID_IMAGE',
+      `Attached image could not be decoded by llama.rn: ${msg}`,
+      true,
+      'Try a standard JPG or PNG image under 15 MB.',
     );
   }
 
@@ -106,19 +140,24 @@ function resolveActiveBackend(
 /**
  * Production llama.cpp inference engine backed by llama.rn@0.13.1 (JSI).
  * Manages single-context lifecycle, streaming tokens, cancellation, OOM recovery,
- * KV cache resets, and native micro-benchmarking.
+ * KV cache resets, multimodal vision projector lifecycle, and native micro-benchmarking.
  */
 export class LlamaRnEngine implements IInferenceEngine {
   readonly engineName = 'llama.rn (llama.cpp JSI)';
 
   private binding: LlamaRnModuleBinding | null;
+  private fileExistsCheck?: (filePath: string) => Promise<boolean>;
   private context: LlamaContext | null = null;
   private loadedState: LoadedModelState | null = null;
   private generating = false;
   private cancelRequested = false;
 
-  constructor(binding?: LlamaRnModuleBinding) {
+  constructor(
+    binding?: LlamaRnModuleBinding,
+    options: { fileExists?: (filePath: string) => Promise<boolean> } = {},
+  ) {
     this.binding = binding ?? null;
+    this.fileExistsCheck = options.fileExists;
   }
 
   private getBinding(): LlamaRnModuleBinding {
@@ -217,12 +256,122 @@ export class LlamaRnEngine implements IInferenceEngine {
         config: { ...config },
         loadTimeMs,
         loadedAt: new Date().toISOString(),
+        multimodalEnabled: false,
+        visionSupported: false,
       };
       return this.loadedState;
     } catch (err) {
       // Automatic cleanup on failed load to prevent leaked native allocations
       await this.safeReleaseOnError();
       throw classifyNativeError(err);
+    }
+  }
+
+  async initMultimodal(options: MultimodalInitOptions): Promise<MultimodalSupportStatus> {
+    if (!this.context || !this.loadedState) {
+      throw new InferenceError(
+        'NOT_LOADED',
+        'Load a compatible GGUF model before initializing vision support.',
+        true,
+      );
+    }
+    if (!options.mmprojPath || options.mmprojPath.trim().length === 0) {
+      throw new InferenceError(
+        'MISSING_PROJECTOR',
+        'No multimodal projector (mmproj) path was provided.',
+        true,
+        'Import the matching mmproj GGUF file for this model in Model Library.',
+      );
+    }
+
+    try {
+      const useGpu = options.useGpu ?? this.loadedState.gpuActive;
+      const ok = await this.context.initMultimodal({
+        path: options.mmprojPath,
+        use_gpu: useGpu,
+        image_min_tokens: options.imageMinTokens ?? DEFAULT_IMAGE_MIN_TOKENS,
+        image_max_tokens: options.imageMaxTokens ?? DEFAULT_IMAGE_MAX_TOKENS,
+      });
+
+      if (!ok) {
+        throw new InferenceError(
+          'MULTIMODAL_INIT_FAILED',
+          'llama.rn returned false while initializing the multimodal projector.',
+          true,
+          'Confirm the mmproj file matches the loaded vision model.',
+        );
+      }
+
+      const enabled = await this.context.isMultimodalEnabled();
+      const support = await this.context.getMultimodalSupport();
+
+      this.loadedState = {
+        ...this.loadedState,
+        multimodalEnabled: Boolean(enabled),
+        visionSupported: Boolean(support?.vision),
+        mmprojPath: options.mmprojPath,
+      };
+
+      if (!support?.vision) {
+        await this.releaseMultimodal();
+        throw new InferenceError(
+          'MULTIMODAL_NOT_SUPPORTED',
+          'The attached projector initialized, but does not advertise vision support.',
+          true,
+          'Attach a vision-capable mmproj GGUF file.',
+        );
+      }
+
+      return {
+        enabled: Boolean(enabled),
+        vision: Boolean(support.vision),
+        audio: Boolean(support.audio),
+      };
+    } catch (err) {
+      await this.safeReleaseMultimodal();
+      throw classifyNativeError(err);
+    }
+  }
+
+  async isMultimodalEnabled(): Promise<boolean> {
+    if (!this.context) return false;
+    try {
+      return Boolean(await this.context.isMultimodalEnabled());
+    } catch {
+      return false;
+    }
+  }
+
+  async getMultimodalSupport(): Promise<{ vision: boolean; audio: boolean }> {
+    if (!this.context) {
+      return { vision: false, audio: false };
+    }
+    try {
+      const support = await this.context.getMultimodalSupport();
+      return {
+        vision: Boolean(support?.vision),
+        audio: Boolean(support?.audio),
+      };
+    } catch {
+      return { vision: false, audio: false };
+    }
+  }
+
+  async releaseMultimodal(): Promise<void> {
+    if (this.context) {
+      try {
+        await this.context.releaseMultimodal();
+      } catch {
+        // Ignore if multimodal was not initialized
+      }
+    }
+    if (this.loadedState) {
+      this.loadedState = {
+        ...this.loadedState,
+        multimodalEnabled: false,
+        visionSupported: false,
+        mmprojPath: undefined,
+      };
     }
   }
 
@@ -242,6 +391,54 @@ export class LlamaRnEngine implements IInferenceEngine {
       );
     }
 
+    const mediaPaths = (request.mediaPaths ?? [])
+      .filter((p) => p && p.trim().length > 0)
+      .map((p) => normalizeLocalMediaPath(p));
+    if (mediaPaths.length > 0) {
+      if (!this.loadedState.visionSupported) {
+        throw new InferenceError(
+          'MISSING_PROJECTOR',
+          'Vision support is not initialized for the currently loaded model.',
+          true,
+          'Attach a matching mmproj GGUF projector and initialize vision before sending images.',
+        );
+      }
+      if (this.loadedState.config.ctxShift) {
+        throw new InferenceError(
+          'MULTIMODAL_INIT_FAILED',
+          'Vision inference requires ctx_shift to be disabled for the active model context.',
+          true,
+          'Reload the model with context shifting disabled before sending images.',
+        );
+      }
+      const checkExists =
+        this.fileExistsCheck ??
+        (this.binding === null
+          ? async (p: string) => {
+              try {
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
+                const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+                return await RNFS.exists(p);
+              } catch {
+                return false;
+              }
+            }
+          : null);
+      if (checkExists) {
+        for (const path of mediaPaths) {
+          const exists = await checkExists(path);
+          if (!exists) {
+            throw new InferenceError(
+              'INVALID_IMAGE',
+              `Attached image file could not be found at "${path}".`,
+              true,
+              'Re-attach the image from your photo library or files before sending.',
+            );
+          }
+        }
+      }
+    }
+
     this.generating = true;
     this.cancelRequested = false;
     const startedAt = Date.now();
@@ -250,10 +447,35 @@ export class LlamaRnEngine implements IInferenceEngine {
     const cfg = this.loadedState.config;
 
     try {
+      // llama.rn@0.13.1 getFormattedChat() only inserts the <__media__> marker
+      // when image attachments are passed as OpenAI-style `image_url` content parts.
+      let lastUserIndex = -1;
+      if (mediaPaths.length > 0) {
+        for (let i = request.messages.length - 1; i >= 0; i -= 1) {
+          if (request.messages[i].role === 'user') {
+            lastUserIndex = i;
+            break;
+          }
+        }
+      }
+      const formattedMessages = request.messages.map((m, idx) => {
+        if (mediaPaths.length > 0 && idx === lastUserIndex) {
+          return {
+            role: m.role,
+            content: [
+              ...mediaPaths.map((url) => ({ type: 'image_url', image_url: { url } })),
+              { type: 'text', text: m.content },
+            ],
+          };
+        }
+        return { role: m.role, content: m.content };
+      });
+
       const result = await this.context.completion(
         {
-          messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+          messages: formattedMessages,
           jinja: true,
+          ...(mediaPaths.length > 0 ? { media_paths: mediaPaths } : {}),
           n_predict: request.maxTokens ?? cfg.maxTokens,
           temperature: request.temperature ?? cfg.temperature,
           top_k: request.topK ?? cfg.topK,
@@ -374,6 +596,7 @@ export class LlamaRnEngine implements IInferenceEngine {
     if (this.generating) {
       await this.stopGeneration();
     }
+    await this.safeReleaseMultimodal();
     if (this.context) {
       try {
         await this.context.release();
@@ -393,7 +616,26 @@ export class LlamaRnEngine implements IInferenceEngine {
     }
   }
 
+  private async safeReleaseMultimodal(): Promise<void> {
+    if (this.context && this.loadedState?.multimodalEnabled) {
+      try {
+        await this.context.releaseMultimodal();
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    if (this.loadedState) {
+      this.loadedState = {
+        ...this.loadedState,
+        multimodalEnabled: false,
+        visionSupported: false,
+        mmprojPath: undefined,
+      };
+    }
+  }
+
   private async safeReleaseOnError(): Promise<void> {
+    await this.safeReleaseMultimodal();
     if (this.context) {
       try {
         await this.context.release();

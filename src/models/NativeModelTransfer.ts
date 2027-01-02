@@ -1,8 +1,13 @@
 import type { ModelFileSystem } from './ModelLibrary';
 import type { DownloadTransport } from './DownloadManager';
-import { normalizeGgufKv } from '../inference/GgufParser';
-import { GgufMetadata, InstalledModel } from '../types';
+import { inferQuantizationFromFilename, normalizeGgufKv } from '../inference/GgufParser';
+import { GgufMetadata, ImageAttachment, InstalledModel, InstalledProjector } from '../types';
 import { ModelLibrary } from './ModelLibrary';
+import {
+  isProjectorFilename,
+  normalizeLocalMediaPath,
+  validateImageAttachment,
+} from './VisionSupport';
 
 function decodeBase64ToBytes(base64: string): Uint8Array {
   if (typeof Buffer !== 'undefined') {
@@ -20,6 +25,12 @@ export function getModelsDirectoryPath(): string {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const RNFS = require('react-native-fs') as typeof import('react-native-fs');
   return `${RNFS.DocumentDirectoryPath}/localmind_models`;
+}
+
+export function getAttachmentsDirectoryPath(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+  return `${RNFS.DocumentDirectoryPath}/localmind_attachments`;
 }
 
 /**
@@ -181,14 +192,48 @@ export class RnfsDownloadTransport implements DownloadTransport {
 
 export interface DocumentPickerAdapter {
   pickGgufFile(): Promise<{ localPath: string; fileName: string } | null>;
+  pickMmprojFile?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
+  pickImageFile?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
+  pickImageFromLibrary?(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null>;
 }
 
 /**
- * Production iOS & Android native GGUF file picker using @react-native-documents/picker.
+ * Production iOS & Android native file & image picker using @react-native-documents/picker@12.1.0.
  * Copies content:// (Android) or security-scoped file:// (iOS) URIs into app documentDirectory
- * so llama.rn can mmap the GGUF file reliably across restarts.
+ * so llama.rn can read GGUF models, mmproj projectors, and image attachments reliably across restarts.
+ * Zero extra native dependencies required.
  */
+export function extractPickedFilename(
+  picked: { name?: string | null; uri?: string | null },
+  fallback: string,
+): string {
+  if (picked.name && picked.name.trim().length > 0) {
+    return picked.name.trim();
+  }
+  if (picked.uri && picked.uri.trim().length > 0) {
+    const withoutQuery = picked.uri.split('?')[0].split('#')[0];
+    const lastSeg = withoutQuery.split('/').pop() ?? '';
+    try {
+      const decoded = decodeURIComponent(lastSeg).trim();
+      if (decoded.length > 0) {
+        return decoded;
+      }
+    } catch {
+      if (lastSeg.trim().length > 0) {
+        return lastSeg.trim();
+      }
+    }
+  }
+  return fallback;
+}
+
 export class NativeDocumentPickerAdapter implements DocumentPickerAdapter {
+  private isCancelError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const code = (err as { code?: string }).code;
+    return code === 'OPERATION_CANCELED' || code === 'DOCUMENT_PICKER_CANCELED';
+  }
+
   async pickGgufFile(): Promise<{ localPath: string; fileName: string } | null> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
@@ -203,7 +248,7 @@ export class NativeDocumentPickerAdapter implements DocumentPickerAdapter {
       return null;
     }
 
-    const fileName = picked.name || `imported-${Date.now()}.gguf`;
+    const fileName = extractPickedFilename(picked, `imported-${Date.now()}.gguf`);
     if (!fileName.toLowerCase().endsWith('.gguf')) {
       throw new Error(`Selected file "${fileName}" is not a .gguf model file.`);
     }
@@ -224,6 +269,183 @@ export class NativeDocumentPickerAdapter implements DocumentPickerAdapter {
     const normalizedPath = decodeURIComponent(copied.localUri.replace(/^file:\/\//, ''));
     return { localPath: normalizedPath, fileName };
   }
+
+  async pickMmprojFile(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null> {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
+    try {
+      const results = await picker.pick({
+        mode: 'import',
+        type: [picker.types.allFiles],
+        allowMultiSelection: false,
+      });
+
+      const picked = results[0];
+      if (!picked) {
+        return null;
+      }
+
+      const fileName = extractPickedFilename(picked, `mmproj-${Date.now()}.gguf`);
+      if (!isProjectorFilename(fileName)) {
+        throw new Error(
+          `Selected file "${fileName}" is not a multimodal projector (.gguf file containing "mmproj").`,
+        );
+      }
+
+      const [copied] = await picker.keepLocalCopy({
+        files: [{ uri: picked.uri, fileName }],
+        destination: 'documentDirectory',
+      });
+
+      if (!copied || copied.status !== 'success') {
+        throw new Error(
+          copied && copied.status === 'error'
+            ? `Failed to copy projector into app storage: ${copied.copyError}`
+            : 'Failed to copy selected projector file into local app storage.',
+        );
+      }
+
+      const localPath = normalizeLocalMediaPath(copied.localUri);
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+      const info = await RNFS.stat(localPath);
+      return { localPath, fileName, sizeBytes: Number(info.size) };
+    } catch (err) {
+      if (this.isCancelError(err)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async pickImageFile(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null> {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
+    try {
+      const results = await picker.pick({
+        mode: 'import',
+        type: [picker.types.images],
+        allowMultiSelection: false,
+      });
+
+      const picked = results[0];
+      if (!picked) {
+        return null;
+      }
+
+      const fileName = extractPickedFilename(picked, `image-${Date.now()}.jpg`);
+      const [copied] = await picker.keepLocalCopy({
+        files: [{ uri: picked.uri, fileName }],
+        destination: 'documentDirectory',
+      });
+
+      if (!copied || copied.status !== 'success') {
+        throw new Error(
+          copied && copied.status === 'error'
+            ? `Failed to copy image into app storage: ${copied.copyError}`
+            : 'Failed to copy selected image into local app storage.',
+        );
+      }
+
+      const localPath = decodeURIComponent(copied.localUri.replace(/^file:\/\//, ''));
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+      const info = await RNFS.stat(localPath);
+      const sizeBytes = Number(info.size);
+
+      const validation = validateImageAttachment({ name: fileName, sizeBytes, exists: true });
+      if (!validation.valid) {
+        // Clean up rejected copy immediately
+        try {
+          if (await RNFS.exists(localPath)) {
+            await RNFS.unlink(localPath);
+          }
+        } catch {
+          // Best effort cleanup
+        }
+        throw new Error(validation.error);
+      }
+
+      return { localPath, fileName, sizeBytes };
+    } catch (err) {
+      if (this.isCancelError(err)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async pickImageFromLibrary(): Promise<{ localPath: string; fileName: string; sizeBytes: number } | null> {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const imagePicker = require('react-native-image-picker') as typeof import('react-native-image-picker');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+
+    const response = await imagePicker.launchImageLibrary({
+      mediaType: 'photo',
+      selectionLimit: 1,
+      includeBase64: false,
+      assetRepresentationMode: 'compatible',
+      restrictMimeTypes: ['image/jpeg', 'image/png', 'image/bmp', 'image/gif'],
+    });
+
+    if (response.didCancel) {
+      return null;
+    }
+
+    if (response.errorCode) {
+      if (response.errorCode === 'permission') {
+        throw new Error(
+          'Photo library access was denied. Enable access in device Settings or use Browse Files instead.',
+        );
+      }
+      throw new Error(response.errorMessage || `Could not open Photos gallery (${response.errorCode}).`);
+    }
+
+    const asset = response.assets?.[0];
+    if (!asset?.uri) {
+      return null;
+    }
+
+    const extFromType =
+      asset.type === 'image/png'
+        ? 'png'
+        : asset.type === 'image/gif'
+          ? 'gif'
+          : asset.type === 'image/bmp'
+            ? 'bmp'
+            : 'jpg';
+    const rawName = extractPickedFilename(
+      { name: asset.fileName, uri: asset.uri },
+      `photo-${Date.now()}.${extFromType}`,
+    );
+    const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    const attachmentsDir = getAttachmentsDirectoryPath();
+    if (!(await RNFS.exists(attachmentsDir))) {
+      await RNFS.mkdir(attachmentsDir);
+    }
+    const localPath = `${attachmentsDir}/${Date.now()}-${safeName}`;
+    const sourceUri = normalizeLocalMediaPath(asset.uri);
+    await RNFS.copyFile(sourceUri, localPath);
+
+    const info = await RNFS.stat(localPath);
+    const sizeBytes = Number(info.size);
+
+    const validation = validateImageAttachment({ name: rawName, sizeBytes, exists: true });
+    if (!validation.valid) {
+      try {
+        if (await RNFS.exists(localPath)) {
+          await RNFS.unlink(localPath);
+        }
+      } catch {
+        // Best effort cleanup
+      }
+      throw new Error(validation.error);
+    }
+
+    return { localPath, fileName: rawName, sizeBytes };
+  }
 }
 
 export async function importGgufViaPicker(
@@ -240,4 +462,115 @@ export async function importGgufViaPicker(
     source: 'local_import',
     hfFilename: picked.fileName,
   });
+}
+
+export async function importMmprojViaPicker(
+  picker: DocumentPickerAdapter,
+  modelId: string,
+): Promise<InstalledProjector | null> {
+  if (!picker.pickMmprojFile) {
+    throw new Error('Multimodal projector picker is not available on this platform.');
+  }
+  const picked = await picker.pickMmprojFile();
+  if (!picked) {
+    return null;
+  }
+  if (!isProjectorFilename(picked.fileName)) {
+    throw new Error(`"${picked.fileName}" is not a valid mmproj GGUF file.`);
+  }
+  return {
+    id: `mmproj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: picked.fileName.replace(/\.gguf$/i, ''),
+    filePath: picked.localPath,
+    fileSizeBytes: picked.sizeBytes,
+    quantization: inferQuantizationFromFilename(picked.fileName),
+    source: 'local_import',
+    hfFilename: picked.fileName,
+    importedAt: new Date().toISOString(),
+    attachedModelId: modelId,
+  };
+}
+
+export async function pickImageAttachment(
+  picker: DocumentPickerAdapter,
+): Promise<ImageAttachment | null> {
+  if (!picker.pickImageFile) {
+    throw new Error('Image picker is not available on this platform.');
+  }
+  const picked = await picker.pickImageFile();
+  if (!picked) {
+    return null;
+  }
+  const validation = validateImageAttachment({
+    name: picked.fileName,
+    sizeBytes: picked.sizeBytes,
+    exists: true,
+  });
+  if (!validation.valid || !validation.mimeType) {
+    throw new Error(validation.error ?? 'Selected image is invalid.');
+  }
+  return {
+    id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'image',
+    name: picked.fileName,
+    localPath: picked.localPath,
+    mimeType: validation.mimeType,
+    sizeBytes: picked.sizeBytes,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function checkLocalFileExists(filePath: string): Promise<boolean> {
+  const normalized = normalizeLocalMediaPath(filePath);
+  if (!normalized) return false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+    return await RNFS.exists(normalized);
+  } catch {
+    return false;
+  }
+}
+
+export async function removeLocalFileIfExists(filePath: string): Promise<void> {
+  const normalized = normalizeLocalMediaPath(filePath);
+  if (!normalized) return;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const RNFS = require('react-native-fs') as typeof import('react-native-fs');
+    if (await RNFS.exists(normalized)) {
+      await RNFS.unlink(normalized);
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+export async function pickImageFromPhotoLibrary(
+  picker: DocumentPickerAdapter,
+): Promise<ImageAttachment | null> {
+  if (!picker.pickImageFromLibrary) {
+    throw new Error('Photos gallery picker is not available on this platform.');
+  }
+  const picked = await picker.pickImageFromLibrary();
+  if (!picked) {
+    return null;
+  }
+  const validation = validateImageAttachment({
+    name: picked.fileName,
+    sizeBytes: picked.sizeBytes,
+    exists: true,
+  });
+  if (!validation.valid || !validation.mimeType) {
+    throw new Error(validation.error ?? 'Selected photo is invalid.');
+  }
+  return {
+    id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'image',
+    name: picked.fileName,
+    localPath: picked.localPath,
+    mimeType: validation.mimeType,
+    sizeBytes: picked.sizeBytes,
+    createdAt: new Date().toISOString(),
+  };
 }

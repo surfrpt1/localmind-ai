@@ -14,6 +14,9 @@ export interface LoadedModelState {
   config: InferenceConfig;
   loadTimeMs: number;
   loadedAt: string;
+  multimodalEnabled?: boolean;
+  visionSupported?: boolean;
+  mmprojPath?: string;
 }
 
 export interface StreamTokenEvent {
@@ -28,6 +31,8 @@ export interface StreamTokenEvent {
 
 export interface CompletionRequest {
   messages: Array<Pick<ChatMessage, 'role' | 'content'>>;
+  /** Optional local image file paths passed to llama.rn `media_paths`. */
+  mediaPaths?: string[];
   maxTokens?: number;
   temperature?: number;
   topK?: number;
@@ -46,6 +51,19 @@ export interface CompletionResponse {
   stoppedByUser: boolean;
   contextFull: boolean;
   timings: CompletionTimings;
+}
+
+export interface MultimodalInitOptions {
+  mmprojPath: string;
+  useGpu?: boolean;
+  imageMinTokens?: number;
+  imageMaxTokens?: number;
+}
+
+export interface MultimodalSupportStatus {
+  enabled: boolean;
+  vision: boolean;
+  audio: boolean;
 }
 
 export interface NativeBenchmarkOutput {
@@ -88,6 +106,11 @@ export interface IInferenceEngine {
     profile: ModelOptimizationProfile,
     onProgress?: (progressPercent: number) => void,
   ): Promise<LoadedModelState>;
+
+  initMultimodal?(options: MultimodalInitOptions): Promise<MultimodalSupportStatus>;
+  isMultimodalEnabled?(): Promise<boolean>;
+  getMultimodalSupport?(): Promise<{ vision: boolean; audio: boolean }>;
+  releaseMultimodal?(): Promise<void>;
 
   complete(request: CompletionRequest): Promise<CompletionResponse>;
   stopGeneration(): Promise<void>;

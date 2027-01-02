@@ -73,7 +73,10 @@ describe('Stage 8A — iPad Chat Layout, Unified Cards, Scroll & Reasoning Priva
     const chatSrc = readRepoFile('src/screens/ChatScreen.tsx');
     expect(chatSrc).not.toContain('item.reasoningContent');
     expect(chatSrc).not.toContain('streamingReasoning');
-    expect(chatSrc).toContain("isStreamingThinking ? 'Thinking…' : 'Generating…'");
+    expect(chatSrc).toContain("isStreamingThinking");
+    expect(chatSrc).toContain("'Thinking…'");
+    expect(chatSrc).toContain("'Generating…'");
+    expect(chatSrc).toContain("'Analyzing image…'");
   });
 
   test('ConversationDrawer supports docked collapse control and overlay close button', () => {

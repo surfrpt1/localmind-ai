@@ -23,6 +23,9 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
   const { theme, isTablet, horizontalPadding } = useResponsiveLayout();
   const [searchQuery, setSearchQuery] = useState('Qwen2.5 GGUF');
   const [selectedModel, setSelectedModel] = useState<InstalledModel | null>(null);
+  const [busyProjectorModelId, setBusyProjectorModelId] = useState<string | null>(null);
+  const [busyProjectorAction, setBusyProjectorAction] = useState<'attach' | 'remove' | null>(null);
+  const [projectorNotice, setProjectorNotice] = useState<string | null>(null);
 
   const installedModels = useAppStore((s) => s.installedModels);
   const loadedModel = useAppStore((s) => s.loadedModel);
@@ -31,11 +34,16 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
   const downloads = useAppStore((s) => s.downloads);
   const activePlan = useAppStore((s) => s.activeOptimizationPlan);
   const loadingProgress = useAppStore((s) => s.loadingProgress);
+  const isGenerating = useAppStore((s) => s.isGenerating);
+  const visionEnabled = useAppStore((s) => s.visionEnabled);
+  const visionStatus = useAppStore((s) => s.visionStatus);
   const lastError = useAppStore((s) => s.lastError);
   const hfSearchResults = useAppStore((s) => s.hfSearchResults);
   const hfRepoFiles = useAppStore((s) => s.hfRepoFiles);
 
   const importLocalGgufFromPicker = useAppStore((s) => s.importLocalGgufFromPicker);
+  const importMmprojForModel = useAppStore((s) => s.importMmprojForModel);
+  const removeMmprojFromModel = useAppStore((s) => s.removeMmprojFromModel);
   const computeOptimizationPlan = useAppStore((s) => s.computeOptimizationPlan);
   const loadModelWithTier = useAppStore((s) => s.loadModelWithTier);
   const unloadCurrentModel = useAppStore((s) => s.unloadCurrentModel);
@@ -51,6 +59,46 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
   const handleInspect = (model: InstalledModel) => {
     setSelectedModel(model);
     computeOptimizationPlan(model);
+  };
+
+  const projectorControlsDisabled =
+    isGenerating || loadingProgress !== null || busyProjectorModelId !== null;
+
+  const handleAttachMmproj = async (model: InstalledModel) => {
+    if (projectorControlsDisabled) return;
+    setProjectorNotice(null);
+    setBusyProjectorModelId(model.id);
+    setBusyProjectorAction('attach');
+    try {
+      const attached = await importMmprojForModel(model.id);
+      if (attached) {
+        setProjectorNotice(
+          `Attached ${attached.hfFilename ?? attached.name} (${formatBytes(
+            attached.fileSizeBytes,
+          )}) to ${model.name}.`,
+        );
+      }
+    } finally {
+      setBusyProjectorModelId(null);
+      setBusyProjectorAction(null);
+    }
+  };
+
+  const handleRemoveMmproj = async (model: InstalledModel) => {
+    if (projectorControlsDisabled || !model.mmproj) return;
+    const removedName = model.mmproj.hfFilename ?? model.mmproj.name;
+    setProjectorNotice(null);
+    setBusyProjectorModelId(model.id);
+    setBusyProjectorAction('remove');
+    try {
+      await removeMmprojFromModel(model.id);
+      if (!useAppStore.getState().lastError) {
+        setProjectorNotice(`Removed projector ${removedName} from ${model.name}.`);
+      }
+    } finally {
+      setBusyProjectorModelId(null);
+      setBusyProjectorAction(null);
+    }
   };
 
   return (
@@ -85,6 +133,21 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
           <Text style={{ color: theme.danger, fontSize: 13, flex: 1 }}>{lastError}</Text>
           <TouchableOpacity onPress={clearError}>
             <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {projectorNotice && (
+        <View
+          style={[
+            styles.card,
+            styles.errorRow,
+            { backgroundColor: theme.successSoft, borderColor: theme.success },
+          ]}
+        >
+          <Text style={{ color: theme.success, fontSize: 13, flex: 1 }}>{projectorNotice}</Text>
+          <TouchableOpacity onPress={() => setProjectorNotice(null)}>
+            <Text style={{ color: theme.success, fontSize: 12, fontWeight: '700' }}>Dismiss</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -214,7 +277,23 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
           <View style={isTablet ? styles.tabletGrid : undefined}>
             {installedModels.map((model) => {
               const isLoaded = loadedModelMeta?.id === model.id;
-              const summary = getModelCapabilitySummary(model, deviceProfile);
+              const isVisionReady = isLoaded && visionEnabled && Boolean(model.mmproj);
+              const isModelProjectorBusy = busyProjectorModelId === model.id;
+              const summary = getModelCapabilitySummary(model, deviceProfile, {
+                visionInitialized: isVisionReady,
+              });
+              const projectorStatusLabel = !model.mmproj
+                ? 'No projector attached'
+                : isVisionReady
+                  ? 'Vision ready'
+                  : isLoaded && visionStatus === 'initializing'
+                    ? 'Initializing vision…'
+                    : 'Projector attached — Vision not initialized';
+              const projectorStatusColor = !model.mmproj
+                ? theme.textMuted
+                : isVisionReady
+                  ? theme.success
+                  : theme.accent;
               const badgeColor =
                 summary.compatibilityStatus === 'COMPATIBLE'
                   ? theme.success
@@ -271,6 +350,93 @@ export const ModelsScreen: React.FC<ModelsScreenProps> = ({ onNavigate }) => {
                       : 'Pending'}{' '}
                     · Max ctx {model.metadata.maxContextLength}
                   </Text>
+
+                  <View
+                    style={[
+                      styles.projectorBox,
+                      { backgroundColor: theme.surface, borderColor: theme.borderSubtle },
+                    ]}
+                  >
+                    <View style={styles.projectorHeader}>
+                      <Text style={[styles.projectorLabel, { color: theme.textSecondary }]}>
+                        Vision Projector (.mmproj)
+                      </Text>
+                      <Text style={[styles.projectorStatus, { color: projectorStatusColor }]}>
+                        {projectorStatusLabel}
+                      </Text>
+                    </View>
+                    {model.mmproj && (
+                      <Text style={[styles.meta, { color: theme.textMuted }]} numberOfLines={1}>
+                        {model.mmproj.hfFilename ?? model.mmproj.name} ·{' '}
+                        {formatBytes(model.mmproj.fileSizeBytes)}
+                      </Text>
+                    )}
+                    <View style={[styles.rowBtns, { marginTop: 8 }]}>
+                      <TouchableOpacity
+                        disabled={projectorControlsDisabled}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          model.mmproj ? 'Replace mmproj projector' : 'Attach mmproj projector'
+                        }
+                        accessibilityState={{ disabled: projectorControlsDisabled }}
+                        style={[
+                          styles.smallBtnOutline,
+                          {
+                            borderColor: projectorControlsDisabled ? theme.border : theme.accent,
+                            opacity: projectorControlsDisabled ? 0.55 : 1,
+                          },
+                        ]}
+                        onPress={() => handleAttachMmproj(model)}
+                      >
+                        <Text
+                          style={{
+                            color: projectorControlsDisabled ? theme.textMuted : theme.accent,
+                            fontSize: 12,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {isModelProjectorBusy && busyProjectorAction === 'attach'
+                            ? 'Attaching…'
+                            : model.mmproj
+                              ? 'Replace mmproj'
+                              : 'Attach mmproj'}
+                        </Text>
+                      </TouchableOpacity>
+                      {model.mmproj && (
+                        <TouchableOpacity
+                          disabled={projectorControlsDisabled}
+                          accessibilityRole="button"
+                          accessibilityLabel="Remove mmproj projector"
+                          accessibilityState={{ disabled: projectorControlsDisabled }}
+                          style={[
+                            styles.smallBtnOutline,
+                            {
+                              borderColor: projectorControlsDisabled ? theme.border : theme.danger,
+                              opacity: projectorControlsDisabled ? 0.55 : 1,
+                            },
+                          ]}
+                          onPress={() => handleRemoveMmproj(model)}
+                        >
+                          <Text
+                            style={{
+                              color: projectorControlsDisabled ? theme.textMuted : theme.danger,
+                              fontSize: 12,
+                              fontWeight: '700',
+                            }}
+                          >
+                            {isModelProjectorBusy && busyProjectorAction === 'remove'
+                              ? 'Removing…'
+                              : 'Remove mmproj'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    {isGenerating && (
+                      <Text style={[styles.meta, { color: theme.warning }]}>
+                        Stop active generation to attach or remove a projector.
+                      </Text>
+                    )}
+                  </View>
 
                   <View style={[styles.rowBtns, { marginTop: 10 }]}>
                     <TouchableOpacity
@@ -490,5 +656,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   fileItem: { fontSize: 12, fontWeight: '600' },
+  projectorBox: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 10,
+  },
+  projectorHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 6,
+  },
+  projectorLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
+  projectorStatus: { fontSize: 11, fontWeight: '700' },
   warnBox: { fontSize: 13, fontWeight: '600', marginBottom: 10 },
 });

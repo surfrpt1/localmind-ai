@@ -33,9 +33,15 @@ declare module 'llama.rn' {
     embedding?: boolean;
   };
 
+  export type RNLlamaMessagePart = {
+    type: string;
+    text?: string;
+    image_url?: { url?: string };
+  };
+
   export type RNLlamaOAICompatibleMessage = {
     role: string;
-    content?: string;
+    content?: string | RNLlamaMessagePart[];
     reasoning_content?: string;
   };
 
@@ -79,6 +85,7 @@ declare module 'llama.rn' {
     messages?: RNLlamaOAICompatibleMessage[];
     chat_template?: string;
     jinja?: boolean;
+    media_paths?: string | string[];
     n_predict?: number;
     temperature?: number;
     top_k?: number;
@@ -128,6 +135,15 @@ declare module 'llama.rn' {
     stopCompletion(): Promise<void>;
     bench(pp: number, tg: number, pl: number, nr: number): Promise<BenchResult>;
     clearCache(clearData?: boolean): Promise<void>;
+    initMultimodal(options: {
+      path: string;
+      use_gpu?: boolean;
+      image_min_tokens?: number;
+      image_max_tokens?: number;
+    }): Promise<boolean>;
+    isMultimodalEnabled(): Promise<boolean>;
+    getMultimodalSupport(): Promise<{ vision: boolean; audio: boolean }>;
+    releaseMultimodal(): Promise<void>;
     release(): Promise<void>;
   }
 
@@ -166,7 +182,7 @@ declare module '@react-native-documents/picker' {
   export type LocalCopyResponse =
     | { status: 'success'; sourceUri: string; localUri: string }
     | { status: 'error'; sourceUri: string; copyError: string };
-  export const types: { allFiles: string };
+  export const types: { allFiles: string; images: string };
   export function pick(options?: {
     mode?: 'import' | 'open';
     type?: string | string[];
@@ -208,6 +224,7 @@ declare module 'react-native' {
   export const KeyboardAvoidingView: any;
   export const StatusBar: any;
   export const Modal: any;
+  export const Image: any;
 }
 
 declare module 'react-native-device-info' {
@@ -263,4 +280,31 @@ declare module '@react-navigation/native' {
 }
 declare module '@react-navigation/bottom-tabs' {
   export function createBottomTabNavigator(): any;
+}
+
+declare module 'react-native-image-picker' {
+  export type Asset = {
+    base64?: string;
+    uri?: string;
+    width?: number;
+    height?: number;
+    originalPath?: string;
+    fileSize?: number;
+    type?: string;
+    fileName?: string;
+  };
+  export type ImagePickerResponse = {
+    didCancel?: boolean;
+    errorCode?: 'camera_unavailable' | 'permission' | 'others';
+    errorMessage?: string;
+    assets?: Asset[];
+  };
+  export type ImageLibraryOptions = {
+    mediaType: 'photo' | 'video' | 'mixed';
+    selectionLimit?: number;
+    includeBase64?: boolean;
+    assetRepresentationMode?: 'auto' | 'current' | 'compatible';
+    restrictMimeTypes?: string[];
+  };
+  export function launchImageLibrary(options: ImageLibraryOptions): Promise<ImagePickerResponse>;
 }

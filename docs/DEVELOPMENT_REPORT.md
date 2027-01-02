@@ -145,4 +145,105 @@ Completed: 2026-12-31
 ## Verification Results
 - `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
 - `npm test -- --ci`: **PASS** — **13/13 test suites, 53/53 tests passing** (`5.772 s`).
-- **Physical-Device Re-test Status**: Not yet verified on physical iPad Air 5 — requires building, sideloading, and testing a fresh Release `iphoneos` IPA containing these changes.
+- **Physical-Device Re-test Status**: **COMPLETE** — Verified physically by the owner on **iPad Air 5 (Apple M1, 8 GB RAM)**.
+- **Merge Status**: PR #1 squash-merged into `main` on 2027-01-01 as `d8e48b925d86b103c20ce2a400bd4f73a1333443` (`feat: complete Stage 8A mobile UI stabilization`).
+
+---
+
+# Stage 8B-1 — Image Attachments & Local Vision Inference
+
+Completed & Physically Verified on iPad Air 5 (Apple M1, 8 GB RAM): 2027-01-01
+
+## Phase 0 API Audit (`llama.rn@0.13.1`, zero new dependencies)
+Verified directly against installed `node_modules/llama.rn/lib/typescript/index.d.ts` and `types.d.ts`:
+- `initMultimodal({ path, use_gpu?, image_min_tokens?, image_max_tokens? }): Promise<boolean>`
+- `isMultimodalEnabled(): Promise<boolean>`
+- `getMultimodalSupport(): Promise<{ vision: boolean; audio: boolean }>`
+- `releaseMultimodal(): Promise<void>`
+- `completion({ ..., media_paths?: string | string[] }, callback)`
+- `tokenize(text, { media_paths?: string[] })`
+- `ctx_shift?: boolean` in `ContextParams`
+- `@react-native-documents/picker@12.1.0` supports `types.images` (`public.image` on iOS, `image/*` on Android) with `keepLocalCopy({ destination: 'documentDirectory' })`.
+
+## Scope & Implemented Features
+- **Image Attachment Workflow (`src/models/VisionSupport.ts`, `src/models/NativeModelTransfer.ts`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`)**:
+  - Enabled local photo library / file picker selection (no camera capture, no external uploads, no base64 in Zustand or SQLite).
+  - Enforced conservative mobile limits: `MAX_IMAGES_PER_MESSAGE = 1`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, supported formats (`JPG`, `JPEG`, `PNG`, `BMP`, `GIF`; `WEBP` and `HEIC` explicitly rejected because they are not in `llama.rn@0.13.1`'s documented multimodal format list).
+  - Added preview thumbnail, filename, size, and remove button before send; missing-file fallback (`Image unavailable`) on rendered user messages.
+  - Honest composer tray labels keep upcoming stages distinct (`Document — Stage 8B-2`, `Audio / Mic — Stage 8C`, `Video — Stage 8D`).
+- **Model & `.mmproj` Projector Pairing (`src/models/VisionSupport.ts`, `src/models/ModelCapabilities.ts`)**:
+  - Added `InstalledProjector` metadata linked via `InstalledModel.mmproj`.
+  - Strict `checkProjectorCompatibility()` prefers exact Hugging Face repo match; for local imports without repo metadata, requires either an exact normalized model stem or at least 2 specific non-generic shared model identifiers (generic architecture words like `qwen`, `llama`, or `vision` alone are rejected).
+  - Honest capability reporting: advertises `['Text', 'Vision']` strictly when a projector is attached AND initialized in the active session (`['Text']` otherwise).
+- **Multimodal Inference & Memory Safety (`src/inference/InferenceEngine.ts`, `src/inference/LlamaRnEngine.ts`, `src/state/useAppStore.ts`)**:
+  - Extended `IInferenceEngine` and `LlamaRnEngine` with `initMultimodal`, `isMultimodalEnabled`, `getMultimodalSupport`, and `releaseMultimodal`.
+  - `media_paths` is passed to `llama.rn` strictly when non-empty, preserving text-only inference unchanged.
+  - Added `safeReleaseMultimodal()` cleanup on unload, dispose, error recovery, and failed/non-vision init.
+  - Conservative iPad Air 5 (8 GB) memory check via `estimateVisionOverheadBytes()` (`1.15 * projectorSize + 160 MiB` working buffer) and `canFitVisionOverhead()`.
+  - Default image token bounds: `image_min_tokens = 128`, `image_max_tokens = 512`.
+- **Persistence Migration (`src/storage/OpSqlitePersistence.ts`, `src/types/ambient.d.ts`)**:
+  - Bumped `CURRENT_SCHEMA_VERSION` from `2` to `3` with non-destructive `ALTER TABLE messages ADD COLUMN attachments_json TEXT;` and `ALTER TABLE installed_models ADD COLUMN mmproj_json TEXT;`.
+  - Updated `src/types/ambient.d.ts` shims to match verified `llama.rn@0.13.1`, `@react-native-documents/picker@12.1.0`, and React Native `Image` exports.
+
+## Files Added / Modified in Stage 8B-1
+- Added: `src/models/VisionSupport.ts`, `__tests__/localVisionStage8b1.test.ts`
+- Modified: `src/types/index.ts`, `src/types/ambient.d.ts`, `src/models/ModelCapabilities.ts`, `src/models/NativeModelTransfer.ts`, `src/storage/OpSqlitePersistence.ts`, `src/inference/InferenceEngine.ts`, `src/inference/LlamaRnEngine.ts`, `src/state/useAppStore.ts`, `src/components/ChatComposer.tsx`, `src/screens/ChatScreen.tsx`, `__tests__/chatLayoutAndPrivacy.test.ts`, `docs/DEVELOPMENT_REPORT.md`, `docs/ARCHITECTURE.md`
+
+## Automated Test & Lint Results (Local Sandbox)
+- `npm run typecheck` (`tsc --noEmit`): **PASS** (0 errors under `strict: true`).
+- `npm test -- --ci`: **PASS** — **15/15 test suites, 72/72 tests passing** (including 13 tests in `__tests__/localVisionStage8b1.test.ts` and 6 tests in `__tests__/modelsScreenMmprojUi.test.ts` covering attachment workflow, v3 migration/metadata-only persistence, projector pairing/mismatch, honest vision capabilities, multimodal init/release lifecycle, text-only regression, streaming/cancel with images, error handling, and memory limits).
+- `npm run lint`: **Not configured** (no ESLint configuration file exists in the repository).
+
+
+## Stage 8B-1 Native Vision Stabilization Fixes
+- **Context Shifting (`ctx_shift: false`)**: Text-only models retain their existing `ctxShift` setting from `ModelOptimizer`. Before calling `initMultimodal()`, `useAppStore.initializeVisionForLoadedModel()` checks `loadedModel.config.ctxShift`; if `true`, it safely stops generation, unloads the old context, and reloads the same model with `ctxShift: false` (updating store state) before initializing the projector. Repeated vision requests skip reloading when vision is already initialized on a `ctxShift: false` context. Failed reloads clear active model state and never claim vision is ready. `LlamaRnEngine.complete()` also guards against `mediaPaths` on a `ctxShift: true` context.
+- **Supported Formats**: Restricted to `JPG`, `JPEG`, `PNG`, `BMP`, and `GIF` (`MAX_IMAGE_FILE_BYTES = 15 MiB`). `WEBP` and `HEIC`/`HEIF` are rejected with a clear user-facing message, and rejected copied files are cleaned up immediately.
+- **Media Path & Lifecycle Safety**: `normalizeLocalMediaPath()` strips `file://` and decodes URI components to match `llama.rn@0.13.1` path handling. `LlamaRnEngine.complete()` checks image file existence before marking `generating = true`, preventing stuck generation state. `deleteConversation()` only deletes local attachment files not referenced by any remaining conversation.
+- **Stricter Projector Pairing**: Local imports without `hfRepoId` require an exact normalized model identifier match or `>= 2` specific non-generic shared tokens.
+
+
+## Model Library `.mmproj` Controls (`src/screens/ModelsScreen.tsx`)
+- Wired existing `useAppStore.importMmprojForModel(modelId)` and `useAppStore.removeMmprojFromModel(modelId)` actions (reusing `NativeDocumentPickerAdapter.pickMmprojFile()`, compatibility validation, and SQLite v3 persistence with zero duplicate logic).
+- Each model card now displays a **Vision Projector (`.mmproj`)** section showing the attached filename, file size, and honest status: **`No projector attached`**, **`Projector attached — Vision not initialized`**, or **`Vision ready`** (strictly when the model is loaded and native multimodal initialization succeeded).
+- Added **`Attach mmproj`** / **`Replace mmproj`** and **`Remove mmproj`** controls with loading states (`Attaching…` / `Removing…`), inline success banner, error reporting via the existing `lastError` banner, and guards disabling controls during active inference, model loading, or another projector operation.
+- Hardened `importMmprojForModel()` to refuse running during active generation and unlink rejected copied projector files; hardened `removeMmprojFromModel()` to refuse running during active generation, release multimodal resources first if loaded, and unlink orphaned projector files only when not referenced by another installed model.
+
+## Out of Scope (Not Started)
+- Stage 8B-2 (Local documents & RAG), Stage 8C (Audio/ASR/TTS), Stage 8D (Video frame understanding), and Stage 8E (Generative media) remain explicitly out of scope.
+
+## On-Device Verification Fixes (iPad Air 5)
+- Added `'qwen2vl'` and `'qwen25vl'` to `SUPPORTED_LLAMA_CPP_ARCHITECTURES` (`src/inference/GgufParser.ts`).
+- Added `extractPickedFilename()` (`src/models/NativeModelTransfer.ts`) to recover the original filename from `picked.uri` when iPadOS Files omits `picked.name`.
+- Preserved decimal version numbers (`qwen2.5`, `3.2`) in `extractSpecificTokens()` (`src/models/VisionSupport.ts`) so local `Qwen2.5-VL-3B` models match their corresponding `mmproj-Qwen2.5-VL-3B-Instruct` projector.
+- Formatted the latest user message's `content` as OpenAI-style multimodal parts (`[{ type: 'image_url', image_url: { url } }, { type: 'text', text }]`) in `LlamaRnEngine.complete()` whenever `mediaPaths.length > 0` so `llama.rn@0.13.1` injects `RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER`.
+
+## Physical-Device Verification Status (Stage 8B-1)
+- **iPad Status: COMPLETE** — The owner installed the latest unsigned iOS IPA from `feat/stage-8b1-local-vision` on **iPad** and confirmed all Stage 8B-1 workflows working:
+  - **`Photos`** picker (native photo gallery selection).
+  - **`Browse Files`** picker (native Files document picker selection).
+  - Image attachment and thumbnail preview.
+  - Image removal before sending.
+  - Local vision inference using a compatible GGUF vision model and matching `.mmproj` projector (including automatic `ctxShift: false` reload and multimodal initialization).
+  - Existing chat functionality.
+- **Android Status**: Physical Android device testing has **not** been performed.
+
+## Known Limitations
+- Camera capture is intentionally omitted in Stage 8B-1 (photo library / file picker only).
+- Single image per message (`MAX_IMAGES_PER_MESSAGE = 1`) for mobile memory safety.
+- `WEBP` and `HEIC`/`HEIF` are explicitly rejected (supported formats: `JPG`, `JPEG`, `PNG`, `BMP`, `GIF`).
+
+
+## Image Attachment Picker Split (`Photos` vs `Browse Files`)
+
+- **Problem**: The single `"Photo / Library"` button in `ChatComposer` opened the iPadOS Files document picker rather than the native Photos gallery.
+- **Changes**:
+  - Added `react-native-image-picker@8.3.0` (`package.json`, `package-lock.json`, ambient types in `src/types/ambient.d.ts`) to invoke native `PHPickerViewController` on iOS/iPadOS and the system photo picker on Android via `launchImageLibrary({ mediaType: 'photo', selectionLimit: 1, includeBase64: false, assetRepresentationMode: 'compatible', restrictMimeTypes: ['image/jpeg', 'image/png', 'image/bmp', 'image/gif'] })`.
+  - Added `NSPhotoLibraryUsageDescription` to `ios/LocalMindAI/Info.plist` scoping usage strictly to local on-device analysis of the user-selected photo.
+  - Added `pickImageFromLibrary()` to `DocumentPickerAdapter` / `NativeDocumentPickerAdapter` and exported `pickImageFromPhotoLibrary()` in `src/models/NativeModelTransfer.ts`. Retained `pickImageFile()` and `pickImageAttachment()` unchanged for `Browse Files`.
+  - Both paths share the exact same `validateImageAttachment()` rules (`JPG`/`JPEG`/`PNG`/`BMP`/`GIF`, `MAX_IMAGE_FILE_BYTES = 15 MiB`, rejecting `WEBP`/`HEIC`), local app-storage copying (`localmind_attachments/`), cleanup of rejected copies, preview, removal, and inference lifecycle. User cancellations return `null` without error, and permission denials surface a clear message pointing users to Settings or `Browse Files`.
+  - Updated `src/components/ChatComposer.tsx` and `src/screens/ChatScreen.tsx` to expose two distinct, accessible buttons: **`🖼 Photos`** (`onPickFromPhotos` / `handlePickFromPhotos`) and **`📁 Browse Files`** (`onPickFromFiles` / `handlePickFromFiles`).
+- **Verification**:
+  - Added `__tests__/imagePickerSplit.test.ts` covering routing, cancellation, shared validation/rejection, `NativeDocumentPickerAdapter.pickImageFromLibrary()` options/permission/cleanup behavior, UI wiring, and `Info.plist`.
+  - `npm run typecheck`: **PASS** (0 errors).
+  - `npm test -- --ci`: **PASS** — **16/16 test suites, 88/88 tests passing**.
+  - **Physical-Device Status (Picker Split)**: **COMPLETE on iPad** — Owner installed the latest build and confirmed **`Photos`** picker, **`Browse Files`** picker, image attachment and preview, image removal, local vision inference (compatible vision model + `.mmproj`), and existing chat functionality all work. Android physical device testing has **not** been performed.
